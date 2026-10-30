@@ -12,6 +12,7 @@ enum CameraError: LocalizedError, Equatable {
     case notRunning
     case recordingFailed(underlying: String)
     case runtimeError(code: Int, underlying: String)
+    case audioUnavailable(underlying: String)
 
     var errorDescription: String? {
         switch self {
@@ -37,6 +38,8 @@ enum CameraError: LocalizedError, Equatable {
             "The recording failed. (\(underlying))"
         case let .runtimeError(code, underlying):
             "The camera stopped unexpectedly (error \(code)). \(underlying)"
+        case let .audioUnavailable(underlying):
+            "The microphone could not be set up, so takes will record video without sound. \(underlying)"
         }
     }
 }

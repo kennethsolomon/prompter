@@ -65,32 +65,20 @@ actor CameraService {
             ?? AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
             throw .noFrontCamera
         }
-        if micAllowed { try configureAudioSession() }
-
-        session.beginConfiguration()
-        session.sessionPreset = .inputPriority
-        session.automaticallyConfiguresApplicationAudioSession = false
-        session.usesApplicationAudioSession = true
-        do {
-            let input = try AVCaptureDeviceInput(device: device)
-            guard session.canAddInput(input) else {
-                session.commitConfiguration()
-                throw CameraError.cannotAddInput(device: device.localizedName, underlying: "canAddInput returned false")
+        var audioProblem: CameraError?
+        if micAllowed {
+            do {
+                try configureAudioSession()
+            } catch {
+                audioProblem = error
             }
-            session.addInput(input)
-        } catch let error as CameraError {
-            throw error
-        } catch {
-            session.commitConfiguration()
-            throw .cannotAddInput(device: device.localizedName, underlying: String(describing: error))
         }
-        if micAllowed { try addAudioInput() }
-        guard session.canAddOutput(movieOutput) else {
-            session.commitConfiguration()
-            throw .cannotAddOutput
+        if let problem = try addInputsAndOutput(video: device, withAudio: micAllowed && audioProblem == nil) {
+            audioProblem = problem
         }
-        session.addOutput(movieOutput)
-        session.commitConfiguration()
+        if let audioProblem {
+            eventContinuation.yield(.runtimeError(.audioUnavailable(underlying: audioProblem.errorDescription ?? String(describing: audioProblem))))
+        }
 
         videoDevice = device
         formats = device.formats
@@ -200,6 +188,37 @@ actor CameraService {
     }
 
     // MARK: Private
+
+    /// Video input and movie output are required. Audio is optional: a failure there is returned so
+    /// the camera keeps running video-only. The configuration is always committed.
+    private func addInputsAndOutput(video device: AVCaptureDevice, withAudio: Bool) throws(CameraError) -> CameraError? {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.sessionPreset = .inputPriority
+        session.automaticallyConfiguresApplicationAudioSession = false
+        session.usesApplicationAudioSession = true
+        let input: AVCaptureDeviceInput
+        do {
+            input = try AVCaptureDeviceInput(device: device)
+        } catch {
+            throw .cannotAddInput(device: device.localizedName, underlying: String(describing: error))
+        }
+        guard session.canAddInput(input) else {
+            throw .cannotAddInput(device: device.localizedName, underlying: "canAddInput returned false")
+        }
+        session.addInput(input)
+        var audioProblem: CameraError?
+        if withAudio {
+            do {
+                try addAudioInput()
+            } catch {
+                audioProblem = error
+            }
+        }
+        guard session.canAddOutput(movieOutput) else { throw .cannotAddOutput }
+        session.addOutput(movieOutput)
+        return audioProblem
+    }
 
     private func configureMovieConnection() {
         guard let connection = movieOutput.connection(with: .video) else { return }
