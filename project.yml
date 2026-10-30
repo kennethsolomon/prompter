@@ -1,0 +1,58 @@
+name: Prompter
+options:
+  bundleIdPrefix: com.kennethsolomon
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Prompter:
+    type: application
+    platform: iOS
+    sources:
+      - path: Prompter
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_NAME: Prompter
+        INFOPLIST_FILE: Prompter/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.kennethsolomon.prompter
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Prompter
+        INFOPLIST_KEY_NSCameraUsageDescription: "Prompter records you with the front camera while your script scrolls on screen. Video stays on this iPhone."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Prompter records your voice with the built-in microphone, AirPods, or an external mic."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Prompter saves finished recordings to your Photos library."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Prompter needs this only to create and find its own \"Prompter\" album. Without it, videos still save to Recents."
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: CL4Z3C7CSV
+        ENABLE_PREVIEWS: YES
+  PrompterTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PrompterTests]
+    dependencies:
+      - target: Prompter
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.kennethsolomon.prompter.tests
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: CL4Z3C7CSV
+schemes:
+  Prompter:
+    build:
+      targets:
+        Prompter: all
+        PrompterTests: [test]
+    test:
+      targets: [PrompterTests]
