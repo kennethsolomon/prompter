@@ -55,6 +55,9 @@ final class AppModel {
     @ObservationIgnored private var rotationObservation: NSKeyValueObservation?
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var pinchStartZoom: Double = 1
+    /// Takes the user stopped while the recording was still starting. They are stopped, deleted and
+    /// never saved.
+    @ObservationIgnored private var discardedTakes: Set<URL> = []
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -177,6 +180,15 @@ final class AppModel {
         let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
         do {
             try await camera.startRecording(to: url, rotationAngle: angle)
+            // Stop was tapped while the recording was starting: recordButtonTapped cancelled this
+            // task and already returned to idle.
+            if Task.isCancelled {
+                discardedTakes.insert(url)
+                recordingState = .idle // the start event may have landed before this check
+                teleprompter.pause()
+                await camera.stopRecording()
+                return
+            }
             if !isRecording { recordingState = .recording(startedAt: nil) }
             teleprompter.start()
         } catch {
@@ -186,6 +198,11 @@ final class AppModel {
     }
 
     private func recordingFinished(url: URL, error: CameraError?) {
+        if discardedTakes.remove(url) != nil {
+            recordingState = .idle
+            discard(url)
+            return
+        }
         teleprompter.pause()
         if let error {
             if FileManager.default.fileExists(atPath: url.path) {
@@ -197,6 +214,15 @@ final class AppModel {
             return
         }
         save(url)
+    }
+
+    private func discard(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            banner = Banner(kind: .error, message: "A cancelled take could not be deleted from \(url.path). (\(error.localizedDescription))")
+        }
     }
 
     func save(_ url: URL) {
@@ -369,8 +395,13 @@ final class AppModel {
 
     private func handle(_ event: CaptureEvent) {
         switch event {
-        case .recordingStarted:
-            recordingState = .recording(startedAt: Date())
+        case let .recordingStarted(url):
+            if discardedTakes.contains(url) {
+                // Started after the user already cancelled it.
+                Task { await camera.stopRecording() }
+            } else {
+                recordingState = .recording(startedAt: Date())
+            }
         case let .recordingFinished(url, error):
             recordingFinished(url: url, error: error)
         case let .interrupted(reason):

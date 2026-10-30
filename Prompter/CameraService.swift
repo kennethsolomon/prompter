@@ -17,7 +17,7 @@ struct CameraCapabilities: Equatable, Sendable {
 }
 
 enum CaptureEvent: Sendable {
-    case recordingStarted
+    case recordingStarted(url: URL)
     case recordingFinished(url: URL, error: CameraError?)
     case interrupted(reason: String)
     case interruptionEnded
@@ -173,7 +173,7 @@ actor CameraService {
         }
         let continuation = eventContinuation
         let delegate = RecordingDelegate(
-            onStart: { continuation.yield(.recordingStarted) },
+            onStart: { url in continuation.yield(.recordingStarted(url: url)) },
             onFinish: { url, error in
                 continuation.yield(.recordingFinished(url: url, error: Self.recordingError(from: error)))
             }
@@ -397,16 +397,16 @@ actor CameraService {
 }
 
 private final class RecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelegate, Sendable {
-    private let onStart: @Sendable () -> Void
+    private let onStart: @Sendable (URL) -> Void
     private let onFinish: @Sendable (URL, (any Error)?) -> Void
 
-    init(onStart: @escaping @Sendable () -> Void, onFinish: @escaping @Sendable (URL, (any Error)?) -> Void) {
+    init(onStart: @escaping @Sendable (URL) -> Void, onFinish: @escaping @Sendable (URL, (any Error)?) -> Void) {
         self.onStart = onStart
         self.onFinish = onFinish
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
-        onStart()
+        onStart(fileURL)
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
