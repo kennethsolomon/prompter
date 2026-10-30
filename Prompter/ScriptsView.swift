@@ -17,7 +17,8 @@ struct ScriptsView: View {
                     row(for: script)
                 }
                 .onDelete { offsets in
-                    for index in offsets { model.deleteScript(id: model.scripts[index].id) }
+                    let ids = offsets.map { model.scripts[$0].id }
+                    for id in ids { model.deleteScript(id: id) }
                 }
             }
             .navigationTitle("Scripts")
