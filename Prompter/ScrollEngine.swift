@@ -12,13 +12,16 @@ struct ScrollEngine: Equatable, Sendable {
     private(set) var contentHeight: Double = 0
 
     var isAtEnd: Bool { contentHeight > 0 && offset >= contentHeight }
+    var hasContent: Bool { contentHeight > 0 }
 
     mutating func setContentHeight(_ height: Double) {
         contentHeight = max(0, height)
         offset = clamped(offset)
     }
 
+    /// Does nothing until there is content to scroll, so no display timer runs for an empty script.
     mutating func start() {
+        guard hasContent else { return }
         if isAtEnd { offset = 0 }
         isRunning = true
     }
@@ -36,7 +39,7 @@ struct ScrollEngine: Equatable, Sendable {
         guard isRunning, dt > 0, speed > 0 else { return }
         let step = min(dt, Self.maxFrameDelta) * speed
         offset = clamped(offset + step)
-        if isAtEnd { isRunning = false }
+        if isAtEnd || !hasContent { isRunning = false }
     }
 
     /// Drag scrubbing. A positive delta moves the script forward (text moves up).

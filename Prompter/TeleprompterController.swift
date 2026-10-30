@@ -24,7 +24,7 @@ final class TeleprompterController {
 
     func start() {
         engine.start()
-        startDisplayLink()
+        if engine.isRunning { startDisplayLink() }
     }
 
     func pause() {

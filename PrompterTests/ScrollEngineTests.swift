@@ -118,4 +118,20 @@ struct ScrollEngineTests {
         engine.toggle()
         #expect(!engine.isRunning)
     }
+
+    @Test func emptyContentNeverRuns() {
+        var engine = ScrollEngine()
+        engine.start()
+        #expect(!engine.isRunning, "nothing to scroll, so no display timer should be started")
+        engine.toggle()
+        #expect(!engine.isRunning)
+    }
+
+    @Test func contentShrinkingToZeroStopsOnNextFrame() {
+        var engine = runningEngine(height: 300)
+        engine.setContentHeight(0)
+        engine.advance(by: 1.0 / 120.0, speed: 40)
+        #expect(!engine.isRunning)
+        #expect(engine.offset == 0)
+    }
 }
