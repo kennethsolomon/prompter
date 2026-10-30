@@ -47,6 +47,7 @@ actor CameraService {
     private var recordingDelegate: RecordingDelegate?
     private var observers: [NSObjectProtocol] = []
     private var isConfigured = false
+    private var lastInputPortUID: String?
 
     init() {
         let (stream, continuation) = AsyncStream.makeStream(of: CaptureEvent.self, bufferingPolicy: .unbounded)
@@ -87,6 +88,7 @@ actor CameraService {
         formats = device.formats
         configureMovieConnection()
         installObservers()
+        lastInputPortUID = Self.currentInputPortUID()
         isConfigured = true
 
         let capabilities = try applyFormat(resolution: resolution, frameRate: frameRate, exposureLocked: exposureLocked, zoom: zoom)
@@ -357,12 +359,16 @@ actor CameraService {
     }
 
     private func handleRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
+        // Rebuilding the input can itself post route-configuration changes, so only a real device
+        // change with a different input port triggers a refresh.
+        let portUID = Self.currentInputPortUID()
         switch reason {
-        case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange:
-            refreshAudioInput()
+        case .newDeviceAvailable, .oldDeviceUnavailable:
+            if portUID != lastInputPortUID { refreshAudioInput() }
         default:
             break
         }
+        lastInputPortUID = portUID
         eventContinuation.yield(.audioRouteChanged(inputName: Self.currentInputName()))
         restartIfNeeded()
     }
@@ -371,6 +377,10 @@ actor CameraService {
         guard isConfigured, !session.isRunning, !session.isInterrupted else { return }
         session.startRunning()
         if session.isRunning { eventContinuation.yield(.sessionRestarted) }
+    }
+
+    private nonisolated static func currentInputPortUID() -> String? {
+        AVAudioSession.sharedInstance().currentRoute.inputs.first?.uid
     }
 
     nonisolated static func currentInputName() -> String {
