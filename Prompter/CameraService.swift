@@ -1,0 +1,407 @@
+import AVFoundation
+
+/// AVCaptureSession is thread safe for the calls the preview layer makes, but is not marked Sendable.
+/// This wrapper lets the main-actor preview view receive it from the capture actor.
+struct SessionHandle: @unchecked Sendable {
+    let session: AVCaptureSession
+}
+
+struct CameraCapabilities: Equatable, Sendable {
+    var resolutions: [VideoResolution]
+    var frameRates: [FrameRate]
+    var activeResolution: VideoResolution
+    var activeFrameRate: FrameRate
+    var minZoom: Double
+    var maxZoom: Double
+    var hasAudio: Bool
+}
+
+enum CaptureEvent: Sendable {
+    case recordingStarted
+    case recordingFinished(url: URL, error: CameraError?)
+    case interrupted(reason: String)
+    case interruptionEnded
+    case runtimeError(CameraError)
+    case sessionRestarted
+    case audioRouteChanged(inputName: String)
+}
+
+/// Owns the capture session. Every call runs on one serial queue (the actor's executor), so
+/// session work never blocks the main thread.
+actor CameraService {
+    private let queue = DispatchSerialQueue(label: "com.kennethsolomon.prompter.capture")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    nonisolated let sessionHandle = SessionHandle(session: AVCaptureSession())
+    nonisolated let events: AsyncStream<CaptureEvent>
+    private let eventContinuation: AsyncStream<CaptureEvent>.Continuation
+
+    private var session: AVCaptureSession { sessionHandle.session }
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private var videoDevice: AVCaptureDevice?
+    private var audioInput: AVCaptureDeviceInput?
+    private var formats: [AVCaptureDevice.Format] = []
+    private var recordingDelegate: RecordingDelegate?
+    private var observers: [NSObjectProtocol] = []
+    private var isConfigured = false
+
+    init() {
+        let (stream, continuation) = AsyncStream.makeStream(of: CaptureEvent.self, bufferingPolicy: .unbounded)
+        events = stream
+        eventContinuation = continuation
+    }
+
+    var isRecording: Bool { movieOutput.isRecording }
+
+    // MARK: Setup
+
+    func configure(resolution: VideoResolution, frameRate: FrameRate) async throws(CameraError) -> CameraCapabilities {
+        #if targetEnvironment(simulator)
+        throw .unavailableInSimulator
+        #else
+        guard await Self.requestAccess(for: .video) else { throw .cameraAccessDenied }
+        let micAllowed = await Self.requestAccess(for: .audio)
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            ?? AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
+            throw .noFrontCamera
+        }
+        if micAllowed { try configureAudioSession() }
+
+        session.beginConfiguration()
+        session.sessionPreset = .inputPriority
+        session.automaticallyConfiguresApplicationAudioSession = false
+        session.usesApplicationAudioSession = true
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
+                session.commitConfiguration()
+                throw CameraError.cannotAddInput(device: device.localizedName, underlying: "canAddInput returned false")
+            }
+            session.addInput(input)
+        } catch let error as CameraError {
+            throw error
+        } catch {
+            session.commitConfiguration()
+            throw .cannotAddInput(device: device.localizedName, underlying: String(describing: error))
+        }
+        if micAllowed { try addAudioInput() }
+        guard session.canAddOutput(movieOutput) else {
+            session.commitConfiguration()
+            throw .cannotAddOutput
+        }
+        session.addOutput(movieOutput)
+        session.commitConfiguration()
+
+        videoDevice = device
+        formats = device.formats
+        configureMovieConnection()
+        installObservers()
+        isConfigured = true
+
+        let capabilities = try applyFormat(resolution: resolution, frameRate: frameRate)
+        session.startRunning()
+        return capabilities
+        #endif
+    }
+
+    /// Switches resolution / frame rate. Refused while recording, because changing the active format
+    /// mid-take ends the movie file.
+    func applyFormat(resolution: VideoResolution, frameRate: FrameRate) throws(CameraError) -> CameraCapabilities {
+        guard let device = videoDevice else { throw .notRunning }
+        guard !movieOutput.isRecording else { throw .alreadyRecording }
+        let infos = formats.map(Self.info(for:))
+        let available = FormatSelection.availableResolutions(in: infos)
+        let wantedResolution = available.contains(resolution) ? resolution : (available.last ?? resolution)
+        guard let choice = FormatSelection.choose(resolution: wantedResolution, frameRate: frameRate, in: infos) else {
+            throw .noFormat(resolution: resolution.rawValue, frameRate: frameRate.rawValue)
+        }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            throw .configurationFailed(step: "locking the camera to set its format", underlying: String(describing: error))
+        }
+        let duration = CMTime(value: 1, timescale: CMTimeScale(choice.frameRate.rawValue))
+        device.activeFormat = formats[choice.formatIndex]
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+        if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        device.unlockForConfiguration()
+        configureMovieConnection()
+
+        return CameraCapabilities(
+            resolutions: available,
+            frameRates: FormatSelection.availableFrameRates(for: wantedResolution, in: infos),
+            activeResolution: wantedResolution,
+            activeFrameRate: choice.frameRate,
+            minZoom: Double(device.minAvailableVideoZoomFactor),
+            maxZoom: Double(device.maxAvailableVideoZoomFactor),
+            hasAudio: audioInput != nil
+        )
+    }
+
+    // MARK: Camera controls
+
+    func setZoom(_ factor: Double) throws(CameraError) {
+        guard let device = videoDevice else { throw .notRunning }
+        let clamped = ZoomMath.clamp(factor, min: Double(device.minAvailableVideoZoomFactor), max: Double(device.maxAvailableVideoZoomFactor))
+        try withLockedDevice(device, step: "setting zoom") { $0.videoZoomFactor = CGFloat(clamped) }
+    }
+
+    /// `devicePoint` is already converted from preview-layer space (0...1, sensor orientation).
+    func focusAndExpose(at devicePoint: CGPoint, exposureLocked: Bool) throws(CameraError) {
+        guard let device = videoDevice else { throw .notRunning }
+        try withLockedDevice(device, step: "setting the focus point") { device in
+            if device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.autoFocus) {
+                device.focusPointOfInterest = devicePoint
+                device.focusMode = .autoFocus
+            }
+            if !exposureLocked, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.autoExpose) {
+                device.exposurePointOfInterest = devicePoint
+                device.exposureMode = .autoExpose
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        }
+    }
+
+    func setExposureLocked(_ locked: Bool) throws(CameraError) {
+        guard let device = videoDevice else { throw .notRunning }
+        let mode: AVCaptureDevice.ExposureMode = locked ? .locked : .continuousAutoExposure
+        guard device.isExposureModeSupported(mode) else { return }
+        try withLockedDevice(device, step: "changing the exposure lock") { $0.exposureMode = mode }
+    }
+
+    // MARK: Recording
+
+    func startRecording(to url: URL, rotationAngle: CGFloat) throws(CameraError) {
+        guard isConfigured, session.isRunning else { throw .notRunning }
+        guard !movieOutput.isRecording else { throw .alreadyRecording }
+        if let connection = movieOutput.connection(with: .video) {
+            if connection.isVideoRotationAngleSupported(rotationAngle) {
+                connection.videoRotationAngle = rotationAngle
+            }
+            connection.automaticallyAdjustsVideoMirroring = false
+            if connection.isVideoMirroringSupported { connection.isVideoMirrored = false }
+        }
+        let continuation = eventContinuation
+        let delegate = RecordingDelegate(
+            onStart: { continuation.yield(.recordingStarted) },
+            onFinish: { url, error in
+                continuation.yield(.recordingFinished(url: url, error: Self.recordingError(from: error)))
+            }
+        )
+        recordingDelegate = delegate
+        movieOutput.startRecording(to: url, recordingDelegate: delegate)
+    }
+
+    func stopRecording() {
+        guard movieOutput.isRecording else { return }
+        movieOutput.stopRecording()
+    }
+
+    // MARK: Private
+
+    private func configureMovieConnection() {
+        guard let connection = movieOutput.connection(with: .video) else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        if connection.isVideoMirroringSupported { connection.isVideoMirrored = false }
+    }
+
+    private func configureAudioSession() throws(CameraError) {
+        let audio = AVAudioSession.sharedInstance()
+        do {
+            try audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
+            try audio.setActive(true)
+        } catch {
+            throw .configurationFailed(step: "setting up the audio session", underlying: String(describing: error))
+        }
+    }
+
+    private func addAudioInput() throws(CameraError) {
+        guard let mic = AVCaptureDevice.default(for: .audio) else { return }
+        do {
+            let input = try AVCaptureDeviceInput(device: mic)
+            guard session.canAddInput(input) else {
+                throw CameraError.cannotAddInput(device: mic.localizedName, underlying: "canAddInput returned false")
+            }
+            session.addInput(input)
+            audioInput = input
+        } catch let error as CameraError {
+            throw error
+        } catch {
+            throw .cannotAddInput(device: mic.localizedName, underlying: String(describing: error))
+        }
+    }
+
+    /// Rebuilds the audio input so a new route (AirPods connected or removed) is picked up.
+    /// Skipped during a take: the capture audio device follows the route on its own, and swapping
+    /// inputs mid-recording would end the file.
+    private func refreshAudioInput() {
+        guard isConfigured, !movieOutput.isRecording, audioInput != nil else { return }
+        session.beginConfiguration()
+        if let old = audioInput { session.removeInput(old) }
+        audioInput = nil
+        do {
+            try addAudioInput()
+        } catch {
+            eventContinuation.yield(.runtimeError(error))
+        }
+        session.commitConfiguration()
+    }
+
+    private func withLockedDevice(_ device: AVCaptureDevice, step: String, _ change: (AVCaptureDevice) -> Void) throws(CameraError) {
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            throw .configurationFailed(step: step, underlying: String(describing: error))
+        }
+        change(device)
+        device.unlockForConfiguration()
+    }
+
+    private func installObservers() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+            let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int)
+                .flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+            Task { await self?.handleInterruption(reason) }
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            Task { await self?.handleInterruptionEnded() }
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+            let code = error?.code.rawValue ?? -1
+            let description = error?.localizedDescription ?? "Unknown capture error"
+            Task { await self?.handleRuntimeError(code: code, description: description) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            Task { await self?.handleRouteChange(reason) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+            Task { await self?.handleMediaServicesReset() }
+        })
+    }
+
+    private func handleInterruption(_ reason: AVCaptureSession.InterruptionReason?) {
+        let text: String = switch reason {
+        case .audioDeviceInUseByAnotherClient: "Microphone in use by another app"
+        case .videoDeviceInUseByAnotherClient: "Camera in use by another app"
+        case .videoDeviceNotAvailableWithMultipleForegroundApps: "Camera unavailable while multitasking"
+        case .videoDeviceNotAvailableDueToSystemPressure: "Camera paused: device too hot"
+        case .videoDeviceNotAvailableInBackground: "Camera paused in background"
+        default: "Camera interrupted"
+        }
+        eventContinuation.yield(.interrupted(reason: text))
+    }
+
+    private func handleInterruptionEnded() {
+        eventContinuation.yield(.interruptionEnded)
+        restartIfNeeded()
+    }
+
+    private func handleRuntimeError(code: Int, description: String) {
+        eventContinuation.yield(.runtimeError(.runtimeError(code: code, underlying: description)))
+        if code == AVError.Code.mediaServicesWereReset.rawValue {
+            handleMediaServicesReset()
+            return
+        }
+        restartIfNeeded()
+    }
+
+    private func handleMediaServicesReset() {
+        do {
+            try configureAudioSession()
+        } catch {
+            eventContinuation.yield(.runtimeError(error))
+        }
+        refreshAudioInput()
+        restartIfNeeded()
+    }
+
+    private func handleRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
+        switch reason {
+        case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange:
+            refreshAudioInput()
+        default:
+            break
+        }
+        eventContinuation.yield(.audioRouteChanged(inputName: Self.currentInputName()))
+        restartIfNeeded()
+    }
+
+    private func restartIfNeeded() {
+        guard isConfigured, !session.isRunning, !session.isInterrupted else { return }
+        session.startRunning()
+        if session.isRunning { eventContinuation.yield(.sessionRestarted) }
+    }
+
+    nonisolated static func currentInputName() -> String {
+        AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "No microphone"
+    }
+
+    private static func requestAccess(for type: AVMediaType) async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: type) {
+        case .authorized: true
+        case .notDetermined: await AVCaptureDevice.requestAccess(for: type)
+        default: false
+        }
+    }
+
+    private static func info(for format: AVCaptureDevice.Format) -> CaptureFormatInfo {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+        let eightBit = subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        return CaptureFormatInfo(
+            width: Int(dimensions.width),
+            height: Int(dimensions.height),
+            rateRanges: format.videoSupportedFrameRateRanges.map {
+                CaptureFormatInfo.RateRange(min: $0.minFrameRate, max: $0.maxFrameRate)
+            },
+            isVideoBinned: format.isVideoBinned,
+            isEightBit: eightBit
+        )
+    }
+
+    /// AVFoundation reports some finished-with-warning files as errors. The file is still usable when
+    /// AVErrorRecordingSuccessfullyFinishedKey is true.
+    private nonisolated static func recordingError(from error: (any Error)?) -> CameraError? {
+        guard let error else { return nil }
+        let nsError = error as NSError
+        if nsError.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true { return nil }
+        return .recordingFailed(underlying: "\(nsError.domain) \(nsError.code): \(nsError.localizedDescription)")
+    }
+}
+
+private final class RecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelegate, Sendable {
+    private let onStart: @Sendable () -> Void
+    private let onFinish: @Sendable (URL, (any Error)?) -> Void
+
+    init(onStart: @escaping @Sendable () -> Void, onFinish: @escaping @Sendable (URL, (any Error)?) -> Void) {
+        self.onStart = onStart
+        self.onFinish = onFinish
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+        onStart()
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: (any Error)?) {
+        onFinish(outputFileURL, error)
+    }
+}
+
+enum ZoomMath {
+    static func clamp(_ factor: Double, min lower: Double, max upper: Double) -> Double {
+        Swift.min(Swift.max(factor, lower), upper)
+    }
+
+    /// Pinch scale is relative to the zoom when the pinch began.
+    static func zoom(startingAt start: Double, pinchScale: Double, min lower: Double, max upper: Double) -> Double {
+        clamp(start * pinchScale, min: lower, max: upper)
+    }
+}
