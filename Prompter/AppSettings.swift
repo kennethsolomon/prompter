@@ -40,18 +40,23 @@ extension AppSettings: Codable {
         let defaults = AppSettings()
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = AppSettings.currentVersion
-        scrollSpeed = try c.decodeIfPresent(Double.self, forKey: .scrollSpeed) ?? defaults.scrollSpeed
-        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? defaults.fontSize
-        lineSpacing = try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? defaults.lineSpacing
-        textOpacity = try c.decodeIfPresent(Double.self, forKey: .textOpacity) ?? defaults.textOpacity
-        backgroundDim = try c.decodeIfPresent(Double.self, forKey: .backgroundDim) ?? defaults.backgroundDim
-        textAreaHeight = try c.decodeIfPresent(Double.self, forKey: .textAreaHeight) ?? defaults.textAreaHeight
+        scrollSpeed = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .scrollSpeed) ?? defaults.scrollSpeed, to: Self.speedRange)
+        fontSize = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? defaults.fontSize, to: Self.fontSizeRange)
+        lineSpacing = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? defaults.lineSpacing, to: Self.lineSpacingRange)
+        textOpacity = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .textOpacity) ?? defaults.textOpacity, to: Self.opacityRange)
+        backgroundDim = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .backgroundDim) ?? defaults.backgroundDim, to: Self.dimRange)
+        textAreaHeight = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .textAreaHeight) ?? defaults.textAreaHeight, to: Self.areaHeightRange)
         showGuide = try c.decodeIfPresent(Bool.self, forKey: .showGuide) ?? defaults.showGuide
         mirrorText = try c.decodeIfPresent(Bool.self, forKey: .mirrorText) ?? defaults.mirrorText
         resolution = try c.decodeIfPresent(VideoResolution.self, forKey: .resolution) ?? defaults.resolution
         frameRate = try c.decodeIfPresent(FrameRate.self, forKey: .frameRate) ?? defaults.frameRate
         mirrorPreview = try c.decodeIfPresent(Bool.self, forKey: .mirrorPreview) ?? defaults.mirrorPreview
         selectedScriptID = try c.decodeIfPresent(UUID.self, forKey: .selectedScriptID)
+    }
+
+    /// Saved values outside the slider ranges (older builds, hand-edited defaults) are pulled back in.
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
     }
 }
 

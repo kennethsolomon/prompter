@@ -64,4 +64,15 @@ struct SettingsStoreTests {
         defaults.set(Data("not json".utf8), forKey: SettingsStore.defaultKey)
         #expect(throws: SettingsError.self) { try store.load() }
     }
+
+    @Test func clampsOutOfRangeValuesOnDecode() throws {
+        let json = #"{"scrollSpeed": 9999, "fontSize": 2, "lineSpacing": -5, "textOpacity": 0, "backgroundDim": 3, "textAreaHeight": 0.01}"#
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(settings.scrollSpeed == AppSettings.speedRange.upperBound)
+        #expect(settings.fontSize == AppSettings.fontSizeRange.lowerBound)
+        #expect(settings.lineSpacing == AppSettings.lineSpacingRange.lowerBound)
+        #expect(settings.textOpacity == AppSettings.opacityRange.lowerBound)
+        #expect(settings.backgroundDim == AppSettings.dimRange.upperBound)
+        #expect(settings.textAreaHeight == AppSettings.areaHeightRange.lowerBound)
+    }
 }
