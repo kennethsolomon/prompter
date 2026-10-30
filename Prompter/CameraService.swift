@@ -14,6 +14,9 @@ struct CameraCapabilities: Equatable, Sendable {
     var minZoom: Double
     var maxZoom: Double
     var hasAudio: Bool
+    /// Zoom actually applied after a format change, clamped to the new format's range.
+    var zoom: Double
+    var exposureLocked: Bool
 }
 
 enum CaptureEvent: Sendable {
@@ -55,7 +58,7 @@ actor CameraService {
 
     // MARK: Setup
 
-    func configure(resolution: VideoResolution, frameRate: FrameRate) async throws(CameraError) -> CameraCapabilities {
+    func configure(resolution: VideoResolution, frameRate: FrameRate, exposureLocked: Bool, zoom: Double) async throws(CameraError) -> CameraCapabilities {
         #if targetEnvironment(simulator)
         throw .unavailableInSimulator
         #else
@@ -86,15 +89,16 @@ actor CameraService {
         installObservers()
         isConfigured = true
 
-        let capabilities = try applyFormat(resolution: resolution, frameRate: frameRate)
+        let capabilities = try applyFormat(resolution: resolution, frameRate: frameRate, exposureLocked: exposureLocked, zoom: zoom)
         session.startRunning()
         return capabilities
         #endif
     }
 
     /// Switches resolution / frame rate. Refused while recording, because changing the active format
-    /// mid-take ends the movie file.
-    func applyFormat(resolution: VideoResolution, frameRate: FrameRate) throws(CameraError) -> CameraCapabilities {
+    /// mid-take ends the movie file. Changing the active format resets zoom and exposure, so the
+    /// current zoom (clamped to the new range) and exposure lock are reapplied in the same lock.
+    func applyFormat(resolution: VideoResolution, frameRate: FrameRate, exposureLocked: Bool, zoom: Double) throws(CameraError) -> CameraCapabilities {
         guard let device = videoDevice else { throw .notRunning }
         guard !movieOutput.isRecording else { throw .alreadyRecording }
         let infos = formats.map(Self.info(for:))
@@ -113,7 +117,14 @@ actor CameraService {
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if exposureLocked, device.isExposureModeSupported(.locked) {
+            device.exposureMode = .locked
+        } else if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+        let appliedZoom = ZoomMath.clamp(zoom, min: Double(device.minAvailableVideoZoomFactor), max: Double(device.maxAvailableVideoZoomFactor))
+        device.videoZoomFactor = CGFloat(appliedZoom)
+        let appliedLock = device.exposureMode == .locked
         device.unlockForConfiguration()
         configureMovieConnection()
 
@@ -124,7 +135,9 @@ actor CameraService {
             activeFrameRate: choice.frameRate,
             minZoom: Double(device.minAvailableVideoZoomFactor),
             maxZoom: Double(device.maxAvailableVideoZoomFactor),
-            hasAudio: audioInput != nil
+            hasAudio: audioInput != nil,
+            zoom: appliedZoom,
+            exposureLocked: appliedLock
         )
     }
 
@@ -155,7 +168,9 @@ actor CameraService {
     func setExposureLocked(_ locked: Bool) throws(CameraError) {
         guard let device = videoDevice else { throw .notRunning }
         let mode: AVCaptureDevice.ExposureMode = locked ? .locked : .continuousAutoExposure
-        guard device.isExposureModeSupported(mode) else { return }
+        guard device.isExposureModeSupported(mode) else {
+            throw .exposureModeUnsupported(mode: locked ? "locked" : "continuous auto")
+        }
         try withLockedDevice(device, step: "changing the exposure lock") { $0.exposureMode = mode }
     }
 

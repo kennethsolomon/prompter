@@ -107,7 +107,7 @@ final class AppModel {
             }
         }
         do {
-            let capabilities = try await camera.configure(resolution: settings.resolution, frameRate: settings.frameRate)
+            let capabilities = try await camera.configure(resolution: settings.resolution, frameRate: settings.frameRate, exposureLocked: exposureLocked, zoom: zoom)
             cameraState = .ready(capabilities)
             adoptActiveFormat(capabilities)
             audioInputName = CameraService.currentInputName()
@@ -281,6 +281,8 @@ final class AppModel {
                 try await camera.setExposureLocked(locked)
             } catch {
                 show(error)
+                // Keep the toggle honest. Reverting to unlocked cannot loop: a failed unlock is not reverted.
+                if locked, exposureLocked { exposureLocked = false }
             }
         }
     }
@@ -323,9 +325,11 @@ final class AppModel {
         guard capabilities != nil else { return }
         let resolution = settings.resolution
         let frameRate = settings.frameRate
+        let locked = exposureLocked
+        let zoom = zoom
         Task {
             do throws(CameraError) {
-                let capabilities = try await camera.applyFormat(resolution: resolution, frameRate: frameRate)
+                let capabilities = try await camera.applyFormat(resolution: resolution, frameRate: frameRate, exposureLocked: locked, zoom: zoom)
                 cameraState = .ready(capabilities)
                 adoptActiveFormat(capabilities)
             } catch {
@@ -336,7 +340,11 @@ final class AppModel {
 
     /// If the camera fell back (e.g. 60 fps not offered at 4K), the settings show what is really active.
     private func adoptActiveFormat(_ capabilities: CameraCapabilities) {
-        zoom = min(max(zoom, capabilities.minZoom), capabilities.maxZoom)
+        zoom = capabilities.zoom
+        if exposureLocked, !capabilities.exposureLocked {
+            exposureLocked = false
+            show(CameraError.exposureModeUnsupported(mode: "locked"))
+        }
         if settings.resolution != capabilities.activeResolution || settings.frameRate != capabilities.activeFrameRate {
             settings.resolution = capabilities.activeResolution
             settings.frameRate = capabilities.activeFrameRate
