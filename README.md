@@ -40,7 +40,7 @@ Step-by-step device checks: [docs/device-test.md](docs/device-test.md).
 
 - **Settings**: one JSON-encoded `AppSettings` value in `UserDefaults`. Missing keys decode to defaults, so new settings never wipe saved ones.
 - **Scripts**: one `scripts.json` in Application Support, written atomically on every change. Small text data, no query needs, so SwiftData/Core Data would add weight without benefit.
-- **Takes**: recorded straight into `Application Support/PendingTakes/` (not tmp, which iOS can purge; excluded from backups). A take is deleted only after it saves to Photos or you tap Discard. If any are left (Photos access denied, app killed mid-save, a failed save), launch asks "N unsaved takes: Save to Photos / Discard / Later", and an "unsaved takes" chip reopens that prompt. Saving runs as a background task, so leaving the app does not cut it short; if iOS ends the background time first, the takes stay pending.
+- **Takes**: recorded straight into `Application Support/PendingTakes/` (not tmp, which iOS can purge; excluded from backups). A take is deleted only after it saves to Photos or you tap Discard. A saved take is first recorded in `saved-awaiting-delete.json` in that folder, so if its delete fails it is never offered for saving again; the delete is retried at launch and on Discard. If any are left (Photos access denied, app killed mid-save, a failed save), launch asks "N unsaved takes: Save to Photos / Discard / Later", and an "unsaved takes" chip reopens that prompt. Saving runs as a background task, so leaving the app does not cut it short; if iOS ends the background time first, the takes stay pending.
 
 ## Photos permissions
 
@@ -51,7 +51,6 @@ Saving needs only **add-only** access. Finding or creating the "Prompter" album 
 - The Simulator has no camera: it shows a "camera unavailable" placeholder; scripts, the prompter and the countdown ("rehearsal") still work, nothing is recorded.
 - Without microphone access, or with no microphone, takes record video only; a banner says so once per launch and the mic chip shows a slashed mic. A missing audio input is retried on the next device route change (for example plugging in a mic or connecting AirPods), not mid-take.
 - Tapping stop in the instant before recording has really started is queued: the take stops as soon as it starts and is saved (it may be a fraction of a second long). Cancelling during the countdown still discards it.
-- If a pending take was saved to Photos but its file could not then be deleted, it stays in the unsaved list and saving again duplicates it in Photos.
 - The audio input is not swapped during a take (that would end the file). If AirPods connect or disconnect mid-take, the capture device follows the system route; the status chip shows the new input. Expect a short audio gap at the switch point; verify on device.
 - The current-line guide is a fixed position in the text area, not word tracking. No voice-driven scrolling.
 - Format selection prefers 8-bit, non-binned formats; codec is the `AVCaptureMovieFileOutput` default. No HDR/ProRes options.
