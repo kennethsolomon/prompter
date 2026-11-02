@@ -1,4 +1,4 @@
-<!-- Logo: add docs/logo.svg here when delivered, e.g. <p align="center"><img src="docs/logo.svg" width="120" alt="Prompter logo"></p> -->
+<p align="center"><img src="docs/logo.svg" alt="Prompter" width="260"></p>
 
 # Prompter
 
