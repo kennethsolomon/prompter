@@ -25,6 +25,18 @@ enum RecordingState: Equatable {
     case saving
     /// Simulator / no camera: countdown then scroll, nothing recorded.
     case rehearsing
+
+    /// State after a discarded take ends. Only a take that is still shown as recording returns to
+    /// idle; a countdown or save that began since then is left alone.
+    var afterDiscardedTake: RecordingState {
+        if case .recording = self { return .idle }
+        return self
+    }
+
+    /// State after a save finishes. Only the save itself returns to idle.
+    var afterSave: RecordingState {
+        self == .saving ? .idle : self
+    }
 }
 
 @MainActor
@@ -64,7 +76,6 @@ final class AppModel {
     @ObservationIgnored private var stopRequests = TakeStopRequests()
     /// The take being recorded; kept out of `pendingTakes` until it finishes.
     @ObservationIgnored private var currentTakeURL: URL?
-    @ObservationIgnored private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var videoOnlyNoticeShown = false
 
     init(settingsStore: SettingsStore = SettingsStore()) {
@@ -221,7 +232,7 @@ final class AppModel {
             // task and already returned to idle.
             if Task.isCancelled {
                 stopRequests.request(.discard, for: url)
-                recordingState = .idle // the start event may have landed before this check
+                recordingState = recordingState.afterDiscardedTake // the start event may have landed before this check
                 teleprompter.pause()
                 await camera.stopRecording()
                 return
@@ -238,7 +249,7 @@ final class AppModel {
     private func recordingFinished(url: URL, error: CameraError?) {
         if currentTakeURL == url { currentTakeURL = nil }
         if stopRequests.finish(url) == .discard {
-            recordingState = .idle
+            recordingState = recordingState.afterDiscardedTake
             discard(url)
             return
         }
@@ -314,7 +325,7 @@ final class AppModel {
             return
         }
         recordingState = .saving
-        beginBackgroundSave()
+        let backgroundTime = BackgroundTime(name: "Save takes to Photos")
         Task {
             var results: [PhotoSaveResult] = []
             var failures: [String] = []
@@ -334,8 +345,8 @@ final class AppModel {
             }
             refreshPendingTakes()
             banner = Self.saveBanner(results: results, failures: failures, attempted: urls.count, stillPending: !pendingTakes.isEmpty)
-            recordingState = .idle
-            endBackgroundSave()
+            recordingState = recordingState.afterSave
+            backgroundTime.end()
         }
     }
 
@@ -350,19 +361,6 @@ final class AppModel {
         parts += failures
         if stillPending { parts.append("Unsaved takes are kept; retry any time.") }
         return Banner(kind: .error, message: parts.joined(separator: " "), action: stillPending ? .savePendingTakes : nil)
-    }
-
-    private func beginBackgroundSave() {
-        endBackgroundSave()
-        backgroundSaveTask = UIApplication.shared.beginBackgroundTask(withName: "Save takes to Photos") { [weak self] in
-            self?.endBackgroundSave()
-        }
-    }
-
-    private func endBackgroundSave() {
-        guard backgroundSaveTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundSaveTask)
-        backgroundSaveTask = .invalid
     }
 
     // MARK: Camera controls
@@ -561,5 +559,24 @@ final class AppModel {
 
     func show(_ error: any LocalizedError) {
         banner = Banner(kind: .error, message: error.errorDescription ?? String(describing: error))
+    }
+}
+
+/// One background task per save. Ended exactly once: by the save finishing or by iOS expiring it,
+/// whichever comes first.
+@MainActor
+private final class BackgroundTime {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }
