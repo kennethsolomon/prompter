@@ -1,45 +1,125 @@
+<!-- Logo: add docs/logo.svg here when delivered, e.g. <p align="center"><img src="docs/logo.svg" width="120" alt="Prompter logo"></p> -->
+
 # Prompter
 
-A native iOS teleprompter camera for iPhone (SwiftUI + AVFoundation, no third-party packages, no network). Your script scrolls near the top of the screen, close to the front camera, while you record yourself. Finished takes go to Photos, into an album called "Prompter".
+A native iOS teleprompter camera for iPhone. Your script scrolls near the top of the screen, right under the front camera, while you record yourself. The saved video contains only the camera and the microphone: no script, no guide line, no dimming. Finished takes go to Photos, into an album called "Prompter".
 
-## Why the recorded file is clean
+Built with SwiftUI and AVFoundation. No third-party packages, no accounts, no network access. Video never leaves the phone.
 
-The camera pipeline is `AVCaptureSession -> AVCaptureMovieFileOutput` with only the front camera and the microphone as inputs. The script is a SwiftUI layer drawn over `AVCaptureVideoPreviewLayer`, so it exists only on screen and never enters the capture pipeline. There is no "burned-in" variant.
+## Contents
+
+- [Features](#features)
+- [How the recording stays clean](#how-the-recording-stays-clean)
+- [Requirements](#requirements)
+- [Build and test](#build-and-test)
+- [Install on your iPhone](#install-on-your-iphone)
+- [Project structure](#project-structure)
+- [Persistence](#persistence)
+- [Photos permissions](#photos-permissions)
+- [Known limits](#known-limits)
+- [Roadmap (v2)](#roadmap-v2)
+
+## Features
+
+**Camera**
+- Front camera at 4K or 1080p, 24 / 30 / 60 fps. Only the rates the active format supports are offered.
+- Tap to focus and expose, exposure lock, pinch zoom (clamped to the device range), mirror-preview toggle.
+- Portrait and landscape; landscape takes are saved upright.
+
+**Audio**
+- Built-in mic, AirPods, or an external mic.
+- Route changes, session interruptions and runtime errors are observed and shown as a status chip. The session restarts itself where it can.
+
+**Prompter**
+- 3-2-1 countdown, then recording and scrolling start together. On-screen recording timer.
+- Smooth scrolling driven by `CADisplayLink` frame deltas: sub-pixel offsets, independent of display refresh rate.
+- Tap the script to pause or resume, drag to scrub, back-to-start button.
+- Adjustable speed, font size, line spacing, text opacity, background dim, text area height, current-line guide and mirrored text. All of them work while recording.
+
+**Scripts**
+- Multiple scripts: create, paste from clipboard, edit, delete, import a `.txt` file from Files.
+
+**Takes**
+- Takes are recorded to app storage first and deleted only after they are safely in Photos. Unsaved takes survive a crash, a denied permission or a force-quit and are offered again at launch.
+
+## How the recording stays clean
+
+The capture pipeline is `AVCaptureSession -> AVCaptureMovieFileOutput`, with only two inputs: the front camera and the microphone. The script is a SwiftUI layer drawn on top of `AVCaptureVideoPreviewLayer`. It exists only on screen and never enters the capture pipeline, so there is nothing to strip out afterwards and no "burned-in" variant.
 
 - **Mirror preview** flips only the preview connection. The movie connection always has `isVideoMirrored = false`, so the file shows the true (unflipped) view, like the built-in Camera app.
-- **Orientation**: `AVCaptureDevice.RotationCoordinator` drives the preview angle live and sets `videoRotationAngle` on the movie connection when recording starts, so landscape takes are saved upright.
+- **Orientation**: `AVCaptureDevice.RotationCoordinator` drives the preview angle live and sets `videoRotationAngle` on the movie connection when recording starts.
 
-## Features (V1)
+## Requirements
 
-- Front camera, 4K / 1080p, 24 / 30 / 60 fps (only rates the active format supports are offered), tap to focus and expose, exposure lock, pinch zoom (clamped), mirror-preview toggle, portrait and landscape.
-- Audio from the built-in mic, AirPods, or an external mic. Route changes, session interruptions and runtime errors are observed and shown as a status chip; the session restarts itself where it can.
-- 3-2-1 countdown, then recording and scrolling start together. Recording timer.
-- Smooth scroll driven by `CADisplayLink` frame deltas (sub-pixel offsets, frame-rate independent). Tap the script to pause or resume, drag to scrub, back-to-start button. Speed, font size, line spacing, text opacity, background dim, text area height, current-line guide, mirrored text. All adjustable while recording.
-- Multiple scripts: create, paste, edit, delete, import `.txt`.
+- Xcode 26 with the iOS 26 SDK
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+- An iPhone on iOS 26 or later to record (the Simulator has no camera)
+- Swift 6 with strict concurrency checking (set in `project.yml`)
 
 ## Build and test
 
-Needs Xcode 26 and XcodeGen (`brew install xcodegen`). `project.yml` is the source of truth. `Prompter.xcodeproj` is generated by `./build.sh` (it runs `xcodegen generate`) and is not committed, so run `./build.sh` once after cloning or pulling, before opening Xcode.
+`project.yml` is the source of truth. `Prompter.xcodeproj` is generated by `./build.sh` (it runs `xcodegen generate`) and is not committed, so run `./build.sh` once after cloning or pulling, before opening Xcode.
 
 ```sh
 ./build.sh        # unsigned build for generic iOS device + iOS Simulator
 ./build.sh test   # unit tests, headless, on the first available iPhone simulator
 ```
 
-Tests cover scroll math, settings persistence, the script store, capture-format selection, the pending-takes store, and the early-stop queue.
+Unit tests cover scroll math, settings persistence, the script store, capture-format selection, recording state, the pending-takes store and the early-stop queue.
 
 ## Install on your iPhone
 
-1. Run `./build.sh` (generates the project), open `Prompter.xcodeproj` in Xcode, select the **Prompter** target > **Signing & Capabilities**, and check Team is **CL4Z3C7CSV** (Automatic signing).
-2. Connect and unlock the iPhone, tap **Trust**, pick it as the run destination, press **Run** (Cmd+R).
-3. If iOS asks, enable **Settings > Privacy & Security > Developer Mode** (the phone restarts), then run again. With a personal team, trust the certificate in **Settings > General > VPN & Device Management**.
+1. Run `./build.sh`, open `Prompter.xcodeproj` in Xcode, select the **Prompter** target > **Signing & Capabilities** and pick your team (Automatic signing). The committed team ID is the author's; if you build under your own team, also change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` to one you own and run `./build.sh` again.
+2. Connect and unlock the iPhone, tap **Trust**, pick it as the run destination and press **Run** (Cmd+R).
+3. If iOS asks, enable **Settings > Privacy & Security > Developer Mode** (the phone restarts), then run again.
+4. Allow Camera and Microphone. On the first save, allow Photos twice: once to save, once to create the album.
+
+**Free vs paid Apple account**
+
+| | Free Apple ID (Personal Team) | Apple Developer Program (paid) |
+|---|---|---|
+| Install from Xcode | Yes | Yes |
+| App keeps launching for | 7 days, then reinstall from Xcode | 1 year (profile expiry) |
+| Apps installed at once | 3 per device | No practical limit |
+| Trust step | Trust the certificate in **Settings > General > VPN & Device Management** | Not needed |
+| TestFlight / App Store | No | Yes |
+
+Your scripts, settings and unsaved takes survive a reinstall from Xcode as long as you do not delete the app first.
 
 Step-by-step device checks: [docs/device-test.md](docs/device-test.md).
+
+## Project structure
+
+```
+Prompter/
+  PrompterApp.swift            App entry point
+  AppModel.swift               App state: recording lifecycle, countdown, banners, pending-take saving
+  CameraService.swift          AVCaptureSession, inputs, movie output, focus/exposure/zoom
+  CameraPreviewView.swift      AVCaptureVideoPreviewLayer hosted in SwiftUI
+  CameraError.swift            Typed camera errors with user-facing messages
+  FormatSelection.swift        Picks a device format for the chosen resolution and frame rate
+  TeleprompterOverlay.swift    The on-screen script layer (never recorded)
+  TeleprompterController.swift CADisplayLink driver for the scroll
+  ScrollEngine.swift           Pure scroll math
+  ContentView.swift            Main camera + prompter screen
+  AdjustmentsPanel.swift       Speed, text, dim, format and camera controls
+  ScriptsView.swift            Script list and editor
+  ScriptStore.swift            scripts.json persistence
+  TextImport.swift             .txt import
+  AppSettings.swift            Settings model and UserDefaults persistence
+  PendingTakes.swift           On-disk store of takes not yet in Photos
+  PhotoLibrarySaver.swift      PhotoKit save and "Prompter" album
+  TakeStopRequests.swift       Queues a stop tapped before recording has started
+PrompterTests/                 Unit tests
+docs/device-test.md            Manual on-device test plan
+project.yml                    XcodeGen project definition
+build.sh                       Build and test entry point
+```
 
 ## Persistence
 
 - **Settings**: one JSON-encoded `AppSettings` value in `UserDefaults`. Missing keys decode to defaults, so new settings never wipe saved ones.
-- **Scripts**: one `scripts.json` in Application Support, written atomically on every change. Small text data, no query needs, so SwiftData/Core Data would add weight without benefit.
+- **Scripts**: one `scripts.json` in Application Support, written atomically on every change. Small text data with no query needs, so SwiftData or Core Data would add weight without benefit.
 - **Takes**: recorded straight into `Application Support/PendingTakes/` (not tmp, which iOS can purge; excluded from backups). A take is deleted only after it saves to Photos or you tap Discard. A saved take is first recorded in `saved-awaiting-delete.json` in that folder, so if its delete fails it is never offered for saving again; the delete is retried at launch and on Discard. If any are left (Photos access denied, app killed mid-save, a failed save), launch asks "N unsaved takes: Save to Photos / Discard / Later", and an "unsaved takes" chip reopens that prompt. Saving runs as a background task, so leaving the app does not cut it short; if iOS ends the background time first, the takes stay pending.
 
 ## Photos permissions
@@ -48,10 +128,22 @@ Saving needs only **add-only** access. Finding or creating the "Prompter" album 
 
 ## Known limits
 
-- The Simulator has no camera: it shows a "camera unavailable" placeholder; scripts, the prompter and the countdown ("rehearsal") still work, nothing is recorded.
-- Without microphone access, or with no microphone, takes record video only; a banner says so once per launch and the mic chip shows a slashed mic. A missing audio input is retried on the next device route change (for example plugging in a mic or connecting AirPods), not mid-take.
+- The Simulator has no camera: it shows a "camera unavailable" placeholder. Scripts, the prompter and the countdown ("rehearsal") still work; nothing is recorded.
+- Without microphone access, or with no microphone, takes record video only. A banner says so once per launch and the mic chip shows a slashed mic. A missing audio input is retried on the next audio route change (for example plugging in a mic or connecting AirPods), not mid-take.
 - Tapping stop in the instant before recording has really started is queued: the take stops as soon as it starts and is saved (it may be a fraction of a second long). Cancelling during the countdown still discards it.
-- The audio input is not swapped during a take (that would end the file). If AirPods connect or disconnect mid-take, the capture device follows the system route; the status chip shows the new input. Expect a short audio gap at the switch point; verify on device.
+- The audio input is not swapped during a take (that would end the file). If AirPods connect or disconnect mid-take, the capture device follows the system route and the status chip shows the new input. Expect a short audio gap at the switch point.
 - The current-line guide is a fixed position in the text area, not word tracking. No voice-driven scrolling.
-- Format selection prefers 8-bit, non-binned formats; codec is the `AVCaptureMovieFileOutput` default. No HDR/ProRes options.
-- Front camera only.
+- Format selection prefers 8-bit, non-binned formats; the codec is the `AVCaptureMovieFileOutput` default. No HDR or ProRes options.
+- Front camera only. iPhone only (no iPad layout).
+
+## Roadmap (v2)
+
+Not built yet; candidates in rough priority order.
+
+- Voice-driven scrolling: follow speech with on-device recognition and highlight the current word.
+- Rear-camera mode for recording with the phone on a rig, with a remote (Bluetooth keyboard or second device) controlling the script.
+- Take review screen: play back, keep or retake before saving to Photos.
+- Codec and dynamic range options: HEVC/H.264 choice, HDR, and ProRes on supported devices.
+- Script sections and cue markers, plus rich text (bold, colour) for emphasis.
+- iCloud sync for scripts across devices.
+- iPad layout.
