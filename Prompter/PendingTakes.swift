@@ -5,6 +5,7 @@ enum PendingTakeError: LocalizedError, Equatable {
     case listFailed(path: String, underlying: String)
     case moveFailed(from: String, to: String, underlying: String)
     case removeFailed(path: String, underlying: String)
+    case savedRecordFailed(path: String, underlying: String)
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +17,8 @@ enum PendingTakeError: LocalizedError, Equatable {
             "A leftover take at \(from) could not be moved to \(to). (\(underlying))"
         case let .removeFailed(path, underlying):
             "The take at \(path) could not be deleted. (\(underlying))"
+        case let .savedRecordFailed(path, underlying):
+            "The list of takes already saved to Photos at \(path) could not be read or written. (\(underlying))"
         }
     }
 }
@@ -27,6 +30,9 @@ enum PendingTakeError: LocalizedError, Equatable {
 struct PendingTakes {
     static let prefix = "Prompter-"
     static let pathExtension = "mov"
+    /// Names of takes already saved to Photos whose file is not deleted yet. They are never offered
+    /// for saving again, so a failed delete cannot duplicate a take in Photos.
+    static let savedRecordName = "saved-awaiting-delete.json"
 
     let directory: URL
 
@@ -62,14 +68,81 @@ struct PendingTakes {
         return directory.appendingPathComponent("\(Self.prefix)\(Int(now.timeIntervalSince1970))-\(suffix)").appendingPathExtension(Self.pathExtension)
     }
 
-    /// Takes in the folder, oldest first (names start with the recording timestamp).
+    private var savedRecordURL: URL {
+        directory.appendingPathComponent(Self.savedRecordName)
+    }
+
+    /// Takes in the folder that still need saving, oldest first (names start with the recording
+    /// timestamp). Takes already saved to Photos are left out.
     func list() throws(PendingTakeError) -> [URL] {
+        let saved = try savedNames()
+        let entries: [URL]
         do {
-            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter(Self.isTake)
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         } catch {
             throw .listFailed(path: directory.path, underlying: String(describing: error))
+        }
+        return entries
+            .filter { Self.isTake($0) && !saved.contains($0.lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Deletes a take that was just saved to Photos. It is recorded as saved first, so if the
+    /// delete fails it is not offered again and `purgeSaved()` retries the delete later.
+    func removeSaved(_ url: URL) throws(PendingTakeError) {
+        var saved = try savedNames()
+        saved.insert(url.lastPathComponent)
+        try writeSavedNames(saved)
+        try remove(url)
+        saved.remove(url.lastPathComponent)
+        try writeSavedNames(saved)
+    }
+
+    /// Retries deleting takes already saved to Photos. Returns one error per take (or for the
+    /// record) that failed; those stay recorded and are retried next time.
+    func purgeSaved() -> [PendingTakeError] {
+        var saved: Set<String>
+        do {
+            saved = try savedNames()
+        } catch {
+            return [error]
+        }
+        guard !saved.isEmpty else { return [] }
+        var failures: [PendingTakeError] = []
+        for name in saved.sorted() {
+            let url = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) {
+                do {
+                    try remove(url)
+                } catch {
+                    failures.append(error)
+                    continue
+                }
+            }
+            saved.remove(name)
+        }
+        do {
+            try writeSavedNames(saved)
+        } catch {
+            failures.append(error)
+        }
+        return failures
+    }
+
+    private func savedNames() throws(PendingTakeError) -> Set<String> {
+        guard FileManager.default.fileExists(atPath: savedRecordURL.path) else { return [] }
+        do {
+            return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: savedRecordURL))
+        } catch {
+            throw .savedRecordFailed(path: savedRecordURL.path, underlying: String(describing: error))
+        }
+    }
+
+    private func writeSavedNames(_ names: Set<String>) throws(PendingTakeError) {
+        do {
+            try JSONEncoder().encode(names.sorted()).write(to: savedRecordURL, options: .atomic)
+        } catch {
+            throw .savedRecordFailed(path: savedRecordURL.path, underlying: String(describing: error))
         }
     }
 
@@ -102,16 +175,16 @@ struct PendingTakes {
         }
     }
 
-    /// Deletes every take. Returns one error per take (or for the listing) that failed; the rest
-    /// are still removed.
+    /// Deletes every take, including saved ones awaiting delete. Returns one error per take (or
+    /// for the listing) that failed; the rest are still removed.
     func discardAll() -> [PendingTakeError] {
+        var failures = purgeSaved()
         let takes: [URL]
         do {
             takes = try list()
         } catch {
-            return [error]
+            return failures + [error]
         }
-        var failures: [PendingTakeError] = []
         for take in takes {
             do {
                 try remove(take)

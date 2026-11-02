@@ -90,4 +90,50 @@ struct PendingTakesTests {
         }
         #expect(path == store.directory.path)
     }
+
+    @Test func removeSavedDeletesTheTakeAndLeavesNoRecord() throws {
+        let store = try makeStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let take = store.newTakeURL(now: Date(timeIntervalSince1970: 1))
+        try write(take)
+
+        try store.removeSaved(take)
+        #expect(!FileManager.default.fileExists(atPath: take.path))
+        #expect(try store.list().isEmpty)
+        #expect(store.purgeSaved().isEmpty)
+    }
+
+    @Test func savedTakeWhoseDeleteFailedIsHiddenThenPurged() throws {
+        let store = try makeStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let saved = store.newTakeURL(now: Date(timeIntervalSince1970: 1))
+        let unsaved = store.newTakeURL(now: Date(timeIntervalSince1970: 2))
+        try write(unsaved)
+
+        // No file yet, so the delete fails after the take is recorded as saved.
+        #expect(throws: PendingTakeError.self) { try store.removeSaved(saved) }
+        try write(saved)
+
+        #expect(try store.list() == [unsaved])
+        #expect(store.purgeSaved().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+        #expect(FileManager.default.fileExists(atPath: unsaved.path))
+
+        // The record is cleared: a new file with that name is offered again.
+        try write(saved)
+        #expect(try store.list() == [saved, unsaved])
+    }
+
+    @Test func damagedSavedRecordIsReported() throws {
+        let store = try makeStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let record = store.directory.appendingPathComponent(PendingTakes.savedRecordName)
+        try Data("not json".utf8).write(to: record)
+
+        #expect(throws: PendingTakeError.self) { try store.list() }
+        guard case .savedRecordFailed(record.path, _)? = store.purgeSaved().first else {
+            Issue.record("expected savedRecordFailed for \(record.path)")
+            return
+        }
+    }
 }

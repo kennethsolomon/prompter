@@ -103,7 +103,7 @@ final class AppModel {
         switch pendingStore {
         case let .success(store):
             // Earlier builds recorded to tmp, which iOS may purge: adopt anything still there.
-            for failure in store.add(takesFrom: FileManager.default.temporaryDirectory) {
+            for failure in store.add(takesFrom: FileManager.default.temporaryDirectory) + store.purgeSaved() {
                 startupErrors.append(failure.localizedDescription)
             }
             do {
@@ -343,7 +343,7 @@ final class AppModel {
                     continue takes
                 }
                 do throws(PendingTakeError) {
-                    try store.remove(url)
+                    try store.removeSaved(url)
                 } catch {
                     failures.append("Saved to Photos, but: \(error.localizedDescription)")
                 }
