@@ -107,7 +107,7 @@ final class AppModel {
         case let .success(store):
             do {
                 if let kept = try store.quarantineDamagedSavedRecord(now: Date()) {
-                    startupErrors.append("The list of takes already saved to Photos was damaged, so it was reset. A take saved just before may be offered again. The damaged file was kept at \(kept.path).")
+                    startupErrors.append("The list of takes already saved to Photos was damaged, so it was reset. A take saved just before may be offered again. The damaged file was kept at \(kept.url.path). (\(kept.reason))")
                 }
             } catch {
                 startupErrors.append(error.localizedDescription)
@@ -293,7 +293,7 @@ final class AppModel {
     func saveAllPendingTakes() {
         guard recordingState == .idle else {
             let message = recordingState == .saving ? "Already saving your takes." : "Finish the current take first, then save your unsaved takes."
-            banner = Banner(kind: .info, message: message, action: .savePendingTakes)
+            banner = Banner(kind: .info, message: message, action: recordingState == .saving ? nil : .savePendingTakes)
             return
         }
         banner = nil
