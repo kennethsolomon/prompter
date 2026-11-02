@@ -46,6 +46,13 @@ struct ContentView: View {
         .sheet(isPresented: $showScripts) {
             ScriptsView(model: model)
         }
+        .alert(pendingTakesTitle, isPresented: $model.showPendingTakesPrompt) {
+            Button("Save to Photos") { model.saveAllPendingTakes() }
+            Button("Discard", role: .destructive) { model.discardAllPendingTakes() }
+            Button("Later", role: .cancel) {}
+        } message: {
+            Text("These takes were recorded but are not in Photos yet. Discard deletes them.")
+        }
         .task { await model.start() }
     }
 
@@ -96,6 +103,11 @@ struct ContentView: View {
             }
             if model.recordingState == .saving {
                 chip("Saving to Photos", systemImage: "square.and.arrow.down")
+            }
+            if model.recordingState == .idle, !model.pendingTakes.isEmpty {
+                Button { model.showPendingTakesPrompt = true } label: {
+                    chip(pendingTakesTitle, systemImage: "tray.full")
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -156,11 +168,15 @@ struct ContentView: View {
         }
     }
 
+    private var pendingTakesTitle: String {
+        model.pendingTakes.count == 1 ? "1 unsaved take" : "\(model.pendingTakes.count) unsaved takes"
+    }
+
     private func handle(_ action: Banner.Action) {
         switch action {
-        case let .retrySave(url):
+        case .savePendingTakes:
             model.banner = nil
-            model.save(url)
+            model.saveAllPendingTakes()
         }
     }
 }

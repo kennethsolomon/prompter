@@ -4,7 +4,7 @@ import UIKit
 
 struct Banner: Identifiable, Equatable {
     enum Kind { case info, error }
-    enum Action: Equatable { case retrySave(URL) }
+    enum Action: Equatable { case savePendingTakes }
 
     let id = UUID()
     let kind: Kind
@@ -34,6 +34,7 @@ final class AppModel {
     @ObservationIgnored let camera = CameraService()
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private var scriptStore: ScriptStore?
+    @ObservationIgnored private let pendingStore: Result<PendingTakes, PendingTakeError>
 
     var settings: AppSettings {
         didSet { settingsChanged(from: oldValue) }
@@ -49,6 +50,10 @@ final class AppModel {
     }
     var banner: Banner?
     var showAdjustments = false
+    /// Takes on disk that are not in Photos yet. Re-read from PendingTakes after every change, so a
+    /// replaced or dismissed banner never loses one.
+    private(set) var pendingTakes: [URL] = []
+    var showPendingTakesPrompt = false
 
     @ObservationIgnored private weak var previewLayer: AVCaptureVideoPreviewLayer?
     @ObservationIgnored private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
@@ -58,6 +63,9 @@ final class AppModel {
     /// Takes the user stopped while the recording was still starting. They are stopped, deleted and
     /// never saved.
     @ObservationIgnored private var discardedTakes: Set<URL> = []
+    /// The take being recorded; kept out of `pendingTakes` until it finishes.
+    @ObservationIgnored private var currentTakeURL: URL?
+    @ObservationIgnored private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -80,8 +88,21 @@ final class AppModel {
         } catch {
             startupErrors.append(error.localizedDescription)
         }
-        for failure in OrphanedTakes.removeAll(in: FileManager.default.temporaryDirectory) {
-            startupErrors.append(failure.localizedDescription)
+        pendingStore = Result { () throws(PendingTakeError) in try PendingTakes(directory: PendingTakes.defaultDirectory()) }
+        switch pendingStore {
+        case let .success(store):
+            // Earlier builds recorded to tmp, which iOS may purge: adopt anything still there.
+            for failure in store.add(takesFrom: FileManager.default.temporaryDirectory) {
+                startupErrors.append(failure.localizedDescription)
+            }
+            do {
+                pendingTakes = try store.list()
+            } catch {
+                startupErrors.append(error.localizedDescription)
+            }
+            showPendingTakesPrompt = !pendingTakes.isEmpty
+        case let .failure(error):
+            startupErrors.append(error.localizedDescription)
         }
         if !startupErrors.isEmpty {
             banner = Banner(kind: .error, message: startupErrors.joined(separator: "\n"))
@@ -180,7 +201,15 @@ final class AppModel {
             teleprompter.start()
             return
         }
-        let url = OrphanedTakes.url(in: FileManager.default.temporaryDirectory, now: Date())
+        let url: URL
+        do {
+            url = try pendingStore.get().newTakeURL(now: Date())
+        } catch {
+            recordingState = .idle
+            show(error)
+            return
+        }
+        currentTakeURL = url
         let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
         do {
             try await camera.startRecording(to: url, rotationAngle: angle)
@@ -196,12 +225,14 @@ final class AppModel {
             if !isRecording { recordingState = .recording(startedAt: nil) }
             teleprompter.start()
         } catch {
+            currentTakeURL = nil
             recordingState = .idle
             show(error)
         }
     }
 
     private func recordingFinished(url: URL, error: CameraError?) {
+        if currentTakeURL == url { currentTakeURL = nil }
         if discardedTakes.remove(url) != nil {
             recordingState = .idle
             discard(url)
@@ -209,43 +240,125 @@ final class AppModel {
         }
         teleprompter.pause()
         if let error {
-            if FileManager.default.fileExists(atPath: url.path) {
-                banner = Banner(kind: .error, message: error.localizedDescription + " Part of the take may be recoverable.", action: .retrySave(url))
+            refreshPendingTakes()
+            if pendingTakes.contains(url) {
+                banner = Banner(kind: .error, message: error.localizedDescription + " Part of the take may be recoverable, so it is kept with your unsaved takes.", action: .savePendingTakes)
             } else {
                 show(error)
             }
             recordingState = .idle
             return
         }
-        save(url)
+        saveTakes([url])
     }
 
     private func discard(_ url: URL) {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            try FileManager.default.removeItem(at: url)
+        do throws(PendingTakeError) {
+            try pendingStore.get().remove(url)
         } catch {
-            banner = Banner(kind: .error, message: "A cancelled take could not be deleted from \(url.path). (\(error.localizedDescription))")
+            show(error)
         }
     }
 
-    func save(_ url: URL) {
+    // MARK: Pending takes
+
+    func saveAllPendingTakes() {
+        guard recordingState == .idle else { return }
+        refreshPendingTakes()
+        saveTakes(pendingTakes)
+    }
+
+    func discardAllPendingTakes() {
+        guard recordingState == .idle else { return }
+        let count = pendingTakes.count
+        let failures: [PendingTakeError]
+        switch pendingStore {
+        case let .success(store): failures = store.discardAll()
+        case let .failure(error): failures = [error]
+        }
+        refreshPendingTakes()
+        if failures.isEmpty {
+            banner = Banner(kind: .info, message: count == 1 ? "Discarded 1 take." : "Discarded \(count) takes.")
+        } else {
+            banner = Banner(kind: .error, message: failures.map(\.localizedDescription).joined(separator: "\n"))
+        }
+    }
+
+    private func refreshPendingTakes() {
+        do throws(PendingTakeError) {
+            pendingTakes = try pendingStore.get().list().filter { $0 != currentTakeURL }
+        } catch {
+            show(error)
+        }
+    }
+
+    /// Saves each take to Photos and deletes it from PendingTakes only after its save succeeded.
+    /// Runs as a background task so leaving the app does not cut a save short; if iOS ends the
+    /// background time first, the remaining takes stay pending for the next launch.
+    private func saveTakes(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            recordingState = .idle
+            return
+        }
+        let store: PendingTakes
+        do {
+            store = try pendingStore.get()
+        } catch {
+            recordingState = .idle
+            show(error)
+            return
+        }
         recordingState = .saving
+        beginBackgroundSave()
         Task {
-            do {
-                let result = try await PhotoLibrarySaver.save(videoAt: url)
-                let where_ = result.addedToAlbum ? "the \(PhotoLibrarySaver.albumName) album" : "Photos (Recents)"
-                let message = ["Saved to \(where_).", result.albumNote].compactMap { $0 }.joined(separator: " ")
-                banner = Banner(kind: .info, message: message)
-            } catch let error as PhotoSaveError {
-                if case .cleanupFailed = error {
-                    banner = Banner(kind: .error, message: error.localizedDescription)
-                } else {
-                    banner = Banner(kind: .error, message: error.localizedDescription, action: .retrySave(url))
+            var results: [PhotoSaveResult] = []
+            var failures: [String] = []
+            takes: for url in urls {
+                do throws(PhotoSaveError) {
+                    results.append(try await PhotoLibrarySaver.save(videoAt: url))
+                } catch {
+                    failures.append(error.localizedDescription)
+                    if case .accessDenied = error { break takes }
+                    continue takes
+                }
+                do throws(PendingTakeError) {
+                    try store.remove(url)
+                } catch {
+                    failures.append("Saved to Photos, but: \(error.localizedDescription)")
                 }
             }
+            refreshPendingTakes()
+            banner = Self.saveBanner(results: results, failures: failures, attempted: urls.count, stillPending: !pendingTakes.isEmpty)
             recordingState = .idle
+            endBackgroundSave()
         }
+    }
+
+    private static func saveBanner(results: [PhotoSaveResult], failures: [String], attempted: Int, stillPending: Bool) -> Banner {
+        if failures.isEmpty {
+            let where_ = results.allSatisfy(\.addedToAlbum) ? "the \(PhotoLibrarySaver.albumName) album" : "Photos (Recents)"
+            let saved = results.count == 1 ? "Saved to \(where_)." : "Saved \(results.count) takes to \(where_)."
+            return Banner(kind: .info, message: [saved, results.compactMap(\.albumNote).first].compactMap { $0 }.joined(separator: " "))
+        }
+        var parts: [String] = []
+        if !results.isEmpty { parts.append("Saved \(results.count) of \(attempted) takes.") }
+        parts += failures
+        if stillPending { parts.append("Unsaved takes are kept; retry any time.") }
+        return Banner(kind: .error, message: parts.joined(separator: " "), action: stillPending ? .savePendingTakes : nil)
+    }
+
+    private func beginBackgroundSave() {
+        endBackgroundSave()
+        backgroundSaveTask = UIApplication.shared.beginBackgroundTask(withName: "Save takes to Photos") { [weak self] in
+            self?.endBackgroundSave()
+        }
+    }
+
+    private func endBackgroundSave() {
+        guard backgroundSaveTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundSaveTask)
+        backgroundSaveTask = .invalid
     }
 
     // MARK: Camera controls

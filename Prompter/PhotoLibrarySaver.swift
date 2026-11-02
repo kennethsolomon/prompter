@@ -3,7 +3,6 @@ import Photos
 enum PhotoSaveError: LocalizedError {
     case accessDenied
     case saveFailed(file: String, underlying: String)
-    case cleanupFailed(file: String, underlying: String)
 
     var errorDescription: String? {
         switch self {
@@ -11,8 +10,6 @@ enum PhotoSaveError: LocalizedError {
             "Prompter cannot add videos to Photos. Allow it in Settings > Privacy & Security > Photos > Prompter. The take is kept so you can retry the save."
         case let .saveFailed(file, underlying):
             "\(file) could not be saved to Photos. (\(underlying))"
-        case let .cleanupFailed(file, underlying):
-            "Saved to Photos, but the temporary file \(file) could not be removed. (\(underlying))"
         }
     }
 }
@@ -25,7 +22,8 @@ struct PhotoSaveResult: Sendable {
 
 /// Saving a video needs only add-only access. Creating or finding the "Prompter" album needs
 /// read-write access (PhotoKit cannot fetch or create collections under add-only), so that is
-/// requested separately and, when refused, the video still lands in Recents.
+/// requested separately and, when refused, the video still lands in Recents. The file is left in
+/// place: the caller deletes it from PendingTakes once the save has succeeded.
 enum PhotoLibrarySaver {
     static let albumName = "Prompter"
 
@@ -63,14 +61,7 @@ enum PhotoLibrarySaver {
         } catch {
             throw .saveFailed(file: fileName, underlying: String(describing: error))
         }
-        let addedToAlbum = albumID != nil
-
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch {
-            throw .cleanupFailed(file: fileName, underlying: String(describing: error))
-        }
-        return PhotoSaveResult(addedToAlbum: addedToAlbum, albumNote: note)
+        return PhotoSaveResult(addedToAlbum: albumID != nil, albumNote: note)
     }
 
     private static let albumIDKey = "prompter.photos.albumID"
