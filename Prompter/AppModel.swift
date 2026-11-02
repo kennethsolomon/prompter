@@ -537,6 +537,11 @@ final class AppModel {
             show(error)
         case let .audioRouteChanged(name):
             audioInputName = name
+        case let .audioAvailabilityChanged(hasAudio):
+            if case var .ready(capabilities) = cameraState {
+                capabilities.hasAudio = hasAudio
+                cameraState = .ready(capabilities)
+            }
         }
     }
 

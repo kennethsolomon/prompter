@@ -27,6 +27,7 @@ enum CaptureEvent: Sendable {
     case runtimeError(CameraError)
     case sessionRestarted
     case audioRouteChanged(inputName: String)
+    case audioAvailabilityChanged(hasAudio: Bool)
 }
 
 /// Owns the capture session. Every call runs on one serial queue (the actor's executor), so
@@ -43,6 +44,8 @@ actor CameraService {
     private let movieOutput = AVCaptureMovieFileOutput()
     private var videoDevice: AVCaptureDevice?
     private var audioInput: AVCaptureDeviceInput?
+    /// Microphone access was granted, so a missing audio input is retried on route changes.
+    private var wantsAudio = false
     private var formats: [AVCaptureDevice.Format] = []
     private var recordingDelegate: RecordingDelegate?
     private var observers: [NSObjectProtocol] = []
@@ -84,6 +87,7 @@ actor CameraService {
             eventContinuation.yield(.runtimeError(.audioUnavailable(underlying: audioProblem.errorDescription ?? String(describing: audioProblem))))
         }
 
+        wantsAudio = micAllowed
         videoDevice = device
         formats = device.formats
         configureMovieConnection()
@@ -269,11 +273,12 @@ actor CameraService {
         }
     }
 
-    /// Rebuilds the audio input so a new route (AirPods connected or removed) is picked up.
-    /// Skipped during a take: the capture audio device follows the route on its own, and swapping
-    /// inputs mid-recording would end the file.
+    /// Rebuilds the audio input so a new route (AirPods connected or removed) is picked up, and
+    /// retries one that failed before. Skipped during a take: the capture audio device follows the
+    /// route on its own, and swapping inputs mid-recording would end the file.
     private func refreshAudioInput() {
-        guard isConfigured, !movieOutput.isRecording, audioInput != nil else { return }
+        guard isConfigured, wantsAudio, !movieOutput.isRecording else { return }
+        let hadAudio = audioInput != nil
         session.beginConfiguration()
         if let old = audioInput { session.removeInput(old) }
         audioInput = nil
@@ -283,6 +288,8 @@ actor CameraService {
             eventContinuation.yield(.runtimeError(error))
         }
         session.commitConfiguration()
+        let hasAudio = audioInput != nil
+        if hasAudio != hadAudio { eventContinuation.yield(.audioAvailabilityChanged(hasAudio: hasAudio)) }
     }
 
     private func withLockedDevice(_ device: AVCaptureDevice, step: String, _ change: (AVCaptureDevice) -> Void) throws(CameraError) {
@@ -360,11 +367,11 @@ actor CameraService {
 
     private func handleRouteChange(_ reason: AVAudioSession.RouteChangeReason?) {
         // Rebuilding the input can itself post route-configuration changes, so only a real device
-        // change with a different input port triggers a refresh.
+        // change triggers a refresh: one with a different input port, or any while audio is missing.
         let portUID = Self.currentInputPortUID()
         switch reason {
         case .newDeviceAvailable, .oldDeviceUnavailable:
-            if portUID != lastInputPortUID { refreshAudioInput() }
+            if portUID != lastInputPortUID || audioInput == nil { refreshAudioInput() }
         default:
             break
         }
