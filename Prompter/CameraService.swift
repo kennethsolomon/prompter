@@ -51,6 +51,7 @@ actor CameraService {
     private var formats: [AVCaptureDevice.Format] = []
     private var recordingDelegate: RecordingDelegate?
     private var observers: [NSObjectProtocol] = []
+    private var signalTask: Task<Void, Never>?
     private var isConfigured = false
     private var lastInputPortUID: String?
 
@@ -304,31 +305,56 @@ actor CameraService {
         device.unlockForConfiguration()
     }
 
+    /// Notifications are posted on arbitrary threads. Each observer yields synchronously into one
+    /// stream that a single task drains in order, so a late "interrupted" can never overtake the
+    /// "interruption ended" that followed it (one Task per notification gave no ordering).
+    private enum SessionSignal: Sendable {
+        case interrupted(AVCaptureSession.InterruptionReason?)
+        case interruptionEnded
+        case runtimeError(code: Int, description: String)
+        case routeChanged(AVAudioSession.RouteChangeReason?)
+        case mediaServicesReset
+    }
+
     private func installObservers() {
         guard observers.isEmpty else { return }
+        let (signals, continuation) = AsyncStream.makeStream(of: SessionSignal.self, bufferingPolicy: .unbounded)
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+        observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { note in
             let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int)
                 .flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
-            Task { await self?.handleInterruption(reason) }
+            continuation.yield(.interrupted(reason))
         })
-        observers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
-            Task { await self?.handleInterruptionEnded() }
+        observers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { _ in
+            continuation.yield(.interruptionEnded)
         })
-        observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+        observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { note in
             let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
-            let code = error?.code.rawValue ?? -1
-            let description = error?.localizedDescription ?? "Unknown capture error"
-            Task { await self?.handleRuntimeError(code: code, description: description) }
+            continuation.yield(.runtimeError(code: error?.code.rawValue ?? -1, description: error?.localizedDescription ?? "Unknown capture error"))
         })
-        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] note in
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                 .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-            Task { await self?.handleRouteChange(reason) }
+            continuation.yield(.routeChanged(reason))
         })
-        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
-            Task { await self?.handleMediaServicesReset() }
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { _ in
+            continuation.yield(.mediaServicesReset)
         })
+        signalTask = Task { [weak self] in
+            for await signal in signals {
+                await self?.handle(signal)
+            }
+        }
+    }
+
+    private func handle(_ signal: SessionSignal) {
+        switch signal {
+        case let .interrupted(reason): handleInterruption(reason)
+        case .interruptionEnded: handleInterruptionEnded()
+        case let .runtimeError(code, description): handleRuntimeError(code: code, description: description)
+        case let .routeChanged(reason): handleRouteChange(reason)
+        case .mediaServicesReset: handleMediaServicesReset()
+        }
     }
 
     private func handleInterruption(_ reason: AVCaptureSession.InterruptionReason?) {
