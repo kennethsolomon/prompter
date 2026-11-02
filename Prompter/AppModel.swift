@@ -77,6 +77,9 @@ final class AppModel {
     /// The take being recorded; kept out of `pendingTakes` until it finishes.
     @ObservationIgnored private var currentTakeURL: URL?
     @ObservationIgnored private var videoOnlyNoticeShown = false
+    /// Latest audio availability reported by the camera, kept even before it is `.ready` so the
+    /// mic chip is right from the start.
+    @ObservationIgnored private var latestHasAudio: Bool?
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -145,7 +148,8 @@ final class AppModel {
             }
         }
         do {
-            let capabilities = try await camera.configure(resolution: settings.resolution, frameRate: settings.frameRate, exposureLocked: exposureLocked, zoom: zoom)
+            var capabilities = try await camera.configure(resolution: settings.resolution, frameRate: settings.frameRate, exposureLocked: exposureLocked, zoom: zoom)
+            if let latestHasAudio { capabilities.hasAudio = latestHasAudio }
             cameraState = .ready(capabilities)
             adoptActiveFormat(capabilities)
             audioInputName = CameraService.currentInputName()
@@ -555,6 +559,7 @@ final class AppModel {
         case let .audioRouteChanged(name):
             audioInputName = name
         case let .audioAvailabilityChanged(hasAudio):
+            latestHasAudio = hasAudio
             if case var .ready(capabilities) = cameraState {
                 capabilities.hasAudio = hasAudio
                 cameraState = .ready(capabilities)
