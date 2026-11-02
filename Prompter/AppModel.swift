@@ -292,7 +292,8 @@ final class AppModel {
     /// Clears the banner only when the save really starts; otherwise says why it did not.
     func saveAllPendingTakes() {
         guard recordingState == .idle else {
-            banner = Banner(kind: .info, message: "Finish the current take first, then save your unsaved takes.", action: .savePendingTakes)
+            let message = recordingState == .saving ? "Already saving your takes." : "Finish the current take first, then save your unsaved takes."
+            banner = Banner(kind: .info, message: message, action: .savePendingTakes)
             return
         }
         banner = nil
