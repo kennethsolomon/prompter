@@ -175,7 +175,6 @@ struct ContentView: View {
     private func handle(_ action: Banner.Action) {
         switch action {
         case .savePendingTakes:
-            model.banner = nil
             model.saveAllPendingTakes()
         }
     }
