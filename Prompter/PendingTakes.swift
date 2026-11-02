@@ -129,6 +129,36 @@ struct PendingTakes {
         return failures
     }
 
+    static func quarantineURL(in directory: URL, now: Date) -> URL {
+        let millis = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        return directory.appendingPathComponent("saved-awaiting-delete.corrupt-\(millis).json")
+    }
+
+    /// Moves a saved record that cannot be decoded aside so it does not block saving or discarding
+    /// takes, and returns where it was kept. Returns nil when the record is missing or readable.
+    func quarantineDamagedSavedRecord(now: Date) throws(PendingTakeError) -> URL? {
+        guard FileManager.default.fileExists(atPath: savedRecordURL.path) else { return nil }
+        let data: Data
+        do {
+            data = try Data(contentsOf: savedRecordURL)
+        } catch {
+            throw .savedRecordFailed(path: savedRecordURL.path, underlying: String(describing: error))
+        }
+        do {
+            _ = try JSONDecoder().decode(Set<String>.self, from: data)
+            return nil
+        } catch {
+            // Undecodable: moved aside below and reported to the caller through the returned path.
+        }
+        let destination = Self.quarantineURL(in: directory, now: now)
+        do {
+            try FileManager.default.moveItem(at: savedRecordURL, to: destination)
+        } catch {
+            throw .moveFailed(from: savedRecordURL.path, to: destination.path, underlying: String(describing: error))
+        }
+        return destination
+    }
+
     private func savedNames() throws(PendingTakeError) -> Set<String> {
         guard FileManager.default.fileExists(atPath: savedRecordURL.path) else { return [] }
         do {

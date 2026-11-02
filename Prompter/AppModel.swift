@@ -105,6 +105,13 @@ final class AppModel {
         pendingStore = Result { () throws(PendingTakeError) in try PendingTakes(directory: PendingTakes.defaultDirectory()) }
         switch pendingStore {
         case let .success(store):
+            do {
+                if let kept = try store.quarantineDamagedSavedRecord(now: Date()) {
+                    startupErrors.append("The list of takes already saved to Photos was damaged, so it was reset. A take saved just before may be offered again. The damaged file was kept at \(kept.path).")
+                }
+            } catch {
+                startupErrors.append(error.localizedDescription)
+            }
             // Earlier builds recorded to tmp, which iOS may purge: adopt anything still there.
             for failure in store.add(takesFrom: FileManager.default.temporaryDirectory) + store.purgeSaved() {
                 startupErrors.append(failure.localizedDescription)

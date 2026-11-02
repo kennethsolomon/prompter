@@ -124,16 +124,31 @@ struct PendingTakesTests {
         #expect(try store.list() == [saved, unsaved])
     }
 
-    @Test func damagedSavedRecordIsReported() throws {
+    @Test func damagedSavedRecordIsMovedAsideSoListWorks() throws {
         let store = try makeStore()
         defer { try? FileManager.default.removeItem(at: store.directory) }
         let record = store.directory.appendingPathComponent(PendingTakes.savedRecordName)
         try Data("not json".utf8).write(to: record)
+        let take = store.newTakeURL(now: Date(timeIntervalSince1970: 1))
+        try write(take)
+        let now = Date(timeIntervalSince1970: 1_700_000_000.123)
 
-        #expect(throws: PendingTakeError.self) { try store.list() }
-        guard case .savedRecordFailed(record.path, _)? = store.purgeSaved().first else {
-            Issue.record("expected savedRecordFailed for \(record.path)")
-            return
-        }
+        let kept = try store.quarantineDamagedSavedRecord(now: now)
+        #expect(kept == PendingTakes.quarantineURL(in: store.directory, now: now))
+        #expect(kept?.lastPathComponent == "saved-awaiting-delete.corrupt-1700000000123.json")
+        #expect(FileManager.default.fileExists(atPath: try #require(kept).path))
+        #expect(!FileManager.default.fileExists(atPath: record.path))
+        #expect(try store.list() == [take])
+        #expect(store.purgeSaved().isEmpty)
+    }
+
+    @Test func readableSavedRecordIsLeftInPlace() throws {
+        let store = try makeStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let record = store.directory.appendingPathComponent(PendingTakes.savedRecordName)
+        try Data(#"["Prompter-1-abc.mov"]"#.utf8).write(to: record)
+
+        #expect(try store.quarantineDamagedSavedRecord(now: Date()) == nil)
+        #expect(FileManager.default.fileExists(atPath: record.path))
     }
 }
