@@ -80,6 +80,9 @@ final class AppModel {
         } catch {
             startupErrors.append(error.localizedDescription)
         }
+        for failure in OrphanedTakes.removeAll(in: FileManager.default.temporaryDirectory) {
+            startupErrors.append(failure.localizedDescription)
+        }
         if !startupErrors.isEmpty {
             banner = Banner(kind: .error, message: startupErrors.joined(separator: "\n"))
         }
@@ -177,9 +180,7 @@ final class AppModel {
             teleprompter.start()
             return
         }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Prompter-\(Int(Date().timeIntervalSince1970))")
-            .appendingPathExtension("mov")
+        let url = OrphanedTakes.url(in: FileManager.default.temporaryDirectory, now: Date())
         let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
         do {
             try await camera.startRecording(to: url, rotationAngle: angle)

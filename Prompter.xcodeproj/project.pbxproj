@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		06E17629EFB9D9354E1FE503 /* OrphanedTakesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40ED6BCB7AA200B6DCE9C872 /* OrphanedTakesTests.swift */; };
 		097D7F10FFC71A62D9B880E3 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB7A63048FFDCBC711CD8CE8 /* AppModel.swift */; };
 		0BE9DB74F8D8B829A85AD33E /* ScriptStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64CE4A0DBD4BCB9A69C35CEE /* ScriptStore.swift */; };
 		1537D08884733F7AEEACF27B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1804A8BFC29F1B6ACDE3711 /* ContentView.swift */; };
@@ -26,6 +27,7 @@
 		A9D4CADE98FDD2C7ED6E7D94 /* PrompterApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0476B91FD497AAE8EF40241 /* PrompterApp.swift */; };
 		BD7E3E1D7A86D4D241F9E117 /* TextImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C58454B8A8AD8D056C1CE7A7 /* TextImport.swift */; };
 		C29CCBC7DD85C00659ABE8B6 /* FormatSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A187378BA5E64A8A45F7CA /* FormatSelection.swift */; };
+		C54AD933E1F1E4DE0E414AD2 /* OrphanedTakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D3DFB751EF5076C935A1EA6 /* OrphanedTakes.swift */; };
 		DC553170EF7977AAC26F8704 /* CameraError.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E34F0B48C7DAB3F36B5B21 /* CameraError.swift */; };
 /* End PBXBuildFile section */
 
@@ -43,10 +45,12 @@
 		1329A459CBF89BA47CC517F6 /* SettingsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStoreTests.swift; sourceTree = "<group>"; };
 		240D2AEC13381EB6DC579F8D /* CameraPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPreviewView.swift; sourceTree = "<group>"; };
 		40A187378BA5E64A8A45F7CA /* FormatSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormatSelection.swift; sourceTree = "<group>"; };
+		40ED6BCB7AA200B6DCE9C872 /* OrphanedTakesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrphanedTakesTests.swift; sourceTree = "<group>"; };
 		533AE9CC71BCF97371D58019 /* TeleprompterOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeleprompterOverlay.swift; sourceTree = "<group>"; };
 		64CE4A0DBD4BCB9A69C35CEE /* ScriptStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptStore.swift; sourceTree = "<group>"; };
 		6F0B46B522CCB06CFA42F4D9 /* AdjustmentsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdjustmentsPanel.swift; sourceTree = "<group>"; };
 		746F606C5153A14542121EAB /* PhotoLibrarySaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrarySaver.swift; sourceTree = "<group>"; };
+		7D3DFB751EF5076C935A1EA6 /* OrphanedTakes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrphanedTakes.swift; sourceTree = "<group>"; };
 		7F1FDBEAE62F449455156DD8 /* CameraService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraService.swift; sourceTree = "<group>"; };
 		84350BDBAC13FAF551F9B976 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		84AC2CBF0CC3E8354B55B984 /* ScriptStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptStoreTests.swift; sourceTree = "<group>"; };
@@ -78,6 +82,7 @@
 			isa = PBXGroup;
 			children = (
 				F3F66ECDF1D33A7C8F0A9C28 /* FormatSelectionTests.swift */,
+				40ED6BCB7AA200B6DCE9C872 /* OrphanedTakesTests.swift */,
 				84AC2CBF0CC3E8354B55B984 /* ScriptStoreTests.swift */,
 				DC6B37753B32FEFEDF897A25 /* ScrollEngineTests.swift */,
 				1329A459CBF89BA47CC517F6 /* SettingsStoreTests.swift */,
@@ -96,6 +101,7 @@
 				7F1FDBEAE62F449455156DD8 /* CameraService.swift */,
 				A1804A8BFC29F1B6ACDE3711 /* ContentView.swift */,
 				40A187378BA5E64A8A45F7CA /* FormatSelection.swift */,
+				7D3DFB751EF5076C935A1EA6 /* OrphanedTakes.swift */,
 				746F606C5153A14542121EAB /* PhotoLibrarySaver.swift */,
 				E0476B91FD497AAE8EF40241 /* PrompterApp.swift */,
 				64CE4A0DBD4BCB9A69C35CEE /* ScriptStore.swift */,
@@ -207,6 +213,7 @@
 				321852ECC0B492887B09B6D4 /* CameraService.swift in Sources */,
 				1537D08884733F7AEEACF27B /* ContentView.swift in Sources */,
 				C29CCBC7DD85C00659ABE8B6 /* FormatSelection.swift in Sources */,
+				C54AD933E1F1E4DE0E414AD2 /* OrphanedTakes.swift in Sources */,
 				598B567904099EBEDFDE7F99 /* PhotoLibrarySaver.swift in Sources */,
 				A9D4CADE98FDD2C7ED6E7D94 /* PrompterApp.swift in Sources */,
 				0BE9DB74F8D8B829A85AD33E /* ScriptStore.swift in Sources */,
@@ -223,6 +230,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				63F3ACAD8760B27924845E56 /* FormatSelectionTests.swift in Sources */,
+				06E17629EFB9D9354E1FE503 /* OrphanedTakesTests.swift in Sources */,
 				7574C365FD50B07249DB8CA2 /* ScriptStoreTests.swift in Sources */,
 				1CD317B59BD4801C3D07D201 /* ScrollEngineTests.swift in Sources */,
 				A0054C879A1A9EED6CE2280E /* SettingsStoreTests.swift in Sources */,
