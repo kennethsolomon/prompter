@@ -60,9 +60,8 @@ final class AppModel {
     @ObservationIgnored private var rotationObservation: NSKeyValueObservation?
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var pinchStartZoom: Double = 1
-    /// Takes the user stopped while the recording was still starting. They are stopped, deleted and
-    /// never saved.
-    @ObservationIgnored private var discardedTakes: Set<URL> = []
+    /// Stops requested before the take was reported as started, replayed when it starts.
+    @ObservationIgnored private var stopRequests = TakeStopRequests()
     /// The take being recorded; kept out of `pendingTakes` until it finishes.
     @ObservationIgnored private var currentTakeURL: URL?
     @ObservationIgnored private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
@@ -173,7 +172,11 @@ final class AppModel {
             countdownTask?.cancel()
             teleprompter.pause()
             recordingState = .idle
-        case .recording:
+        case let .recording(startedAt):
+            if startedAt == nil, let url = currentTakeURL {
+                // Not reported as started yet, so this stop may be a no-op: replay it on start.
+                stopRequests.request(.keep, for: url)
+            }
             Task { await camera.stopRecording() }
         case .saving:
             break
@@ -216,7 +219,7 @@ final class AppModel {
             // Stop was tapped while the recording was starting: recordButtonTapped cancelled this
             // task and already returned to idle.
             if Task.isCancelled {
-                discardedTakes.insert(url)
+                stopRequests.request(.discard, for: url)
                 recordingState = .idle // the start event may have landed before this check
                 teleprompter.pause()
                 await camera.stopRecording()
@@ -233,7 +236,7 @@ final class AppModel {
 
     private func recordingFinished(url: URL, error: CameraError?) {
         if currentTakeURL == url { currentTakeURL = nil }
-        if discardedTakes.remove(url) != nil {
+        if stopRequests.finish(url) == .discard {
             recordingState = .idle
             discard(url)
             return
@@ -521,10 +524,15 @@ final class AppModel {
     private func handle(_ event: CaptureEvent) {
         switch event {
         case let .recordingStarted(url):
-            if discardedTakes.contains(url) {
-                // Started after the user already cancelled it.
+            switch stopRequests.requested(for: url) {
+            case .discard:
+                // Started after the user already cancelled the countdown.
                 Task { await camera.stopRecording() }
-            } else {
+            case .keep:
+                // Started after the user already tapped stop: end it and save what was recorded.
+                recordingState = .recording(startedAt: Date())
+                Task { await camera.stopRecording() }
+            case nil:
                 recordingState = .recording(startedAt: Date())
             }
         case let .recordingFinished(url, error):
