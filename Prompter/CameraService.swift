@@ -28,6 +28,8 @@ enum CaptureEvent: Sendable {
     case sessionRestarted
     case audioRouteChanged(inputName: String)
     case audioAvailabilityChanged(hasAudio: Bool)
+    /// Takes will have no sound track, and why.
+    case videoOnly(CameraError)
 }
 
 /// Owns the capture session. Every call runs on one serial queue (the actor's executor), so
@@ -72,7 +74,7 @@ actor CameraService {
             ?? AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
             throw .noFrontCamera
         }
-        var audioProblem: CameraError?
+        var audioProblem: CameraError? = micAllowed ? nil : .microphoneAccessDenied
         if micAllowed {
             do {
                 try configureAudioSession()
@@ -84,7 +86,7 @@ actor CameraService {
             audioProblem = problem
         }
         if let audioProblem {
-            eventContinuation.yield(.runtimeError(.audioUnavailable(underlying: audioProblem.errorDescription ?? String(describing: audioProblem))))
+            eventContinuation.yield(.videoOnly(Self.videoOnlyReason(audioProblem)))
         }
 
         wantsAudio = micAllowed
@@ -258,7 +260,7 @@ actor CameraService {
     }
 
     private func addAudioInput() throws(CameraError) {
-        guard let mic = AVCaptureDevice.default(for: .audio) else { return }
+        guard let mic = AVCaptureDevice.default(for: .audio) else { throw .noMicrophone }
         do {
             let input = try AVCaptureDeviceInput(device: mic)
             guard session.canAddInput(input) else {
@@ -285,7 +287,7 @@ actor CameraService {
         do {
             try addAudioInput()
         } catch {
-            eventContinuation.yield(.runtimeError(error))
+            eventContinuation.yield(.videoOnly(Self.videoOnlyReason(error)))
         }
         session.commitConfiguration()
         let hasAudio = audioInput != nil
@@ -384,6 +386,13 @@ actor CameraService {
         guard isConfigured, !session.isRunning, !session.isInterrupted else { return }
         session.startRunning()
         if session.isRunning { eventContinuation.yield(.sessionRestarted) }
+    }
+
+    private nonisolated static func videoOnlyReason(_ error: CameraError) -> CameraError {
+        switch error {
+        case .microphoneAccessDenied, .noMicrophone, .audioUnavailable: error
+        default: .audioUnavailable(underlying: error.errorDescription ?? String(describing: error))
+        }
     }
 
     private nonisolated static func currentInputPortUID() -> String? {

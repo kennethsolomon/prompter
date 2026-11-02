@@ -13,6 +13,8 @@ enum CameraError: LocalizedError, Equatable {
     case recordingFailed(underlying: String)
     case runtimeError(code: Int, underlying: String)
     case audioUnavailable(underlying: String)
+    case microphoneAccessDenied
+    case noMicrophone
     case exposureModeUnsupported(mode: String)
 
     var errorDescription: String? {
@@ -41,6 +43,10 @@ enum CameraError: LocalizedError, Equatable {
             "The camera stopped unexpectedly (error \(code)). \(underlying)"
         case let .audioUnavailable(underlying):
             "The microphone could not be set up, so takes will record video without sound. \(underlying)"
+        case .microphoneAccessDenied:
+            "Microphone access is off, so takes record video only. Turn it on in Settings > Privacy & Security > Microphone > Prompter."
+        case .noMicrophone:
+            "No microphone is available, so takes record video only."
         case let .exposureModeUnsupported(mode):
             "The front camera does not support \(mode) exposure."
         }

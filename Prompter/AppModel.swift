@@ -65,6 +65,7 @@ final class AppModel {
     /// The take being recorded; kept out of `pendingTakes` until it finishes.
     @ObservationIgnored private var currentTakeURL: URL?
     @ObservationIgnored private var backgroundSaveTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var videoOnlyNoticeShown = false
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
@@ -543,6 +544,11 @@ final class AppModel {
             interruption = nil
         case let .runtimeError(error):
             show(error)
+        case let .videoOnly(reason):
+            // Once per launch; the mic chip keeps showing the state after that.
+            guard !videoOnlyNoticeShown else { return }
+            videoOnlyNoticeShown = true
+            show(reason)
         case let .audioRouteChanged(name):
             audioInputName = name
         case let .audioAvailabilityChanged(hasAudio):
