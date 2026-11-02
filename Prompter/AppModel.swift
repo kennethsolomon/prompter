@@ -74,6 +74,9 @@ final class AppModel {
             let store = try ScriptStore(directory: ScriptStore.defaultDirectory())
             scriptStore = store
             scripts = store.sorted
+            if let kept = store.quarantinedFileURL {
+                startupErrors.append("Saved scripts were damaged, so Prompter started with an empty list. The damaged file was kept at \(kept.path).")
+            }
         } catch {
             startupErrors.append(error.localizedDescription)
         }

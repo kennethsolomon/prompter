@@ -51,14 +51,45 @@ struct ScriptStoreTests {
         #expect(throws: ScriptStoreError.self) { try store.update(id: UUID(), title: "x", body: "y") }
     }
 
-    @Test func damagedFileThrowsInsteadOfWiping() throws {
+    @Test func damagedFileIsMovedAsideAndStoreStartsEmpty() throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent(ScriptStore.fileName)
         try Data("{broken".utf8).write(to: file)
-        #expect(throws: ScriptStoreError.self) { try ScriptStore(directory: dir) }
-        #expect(try Data(contentsOf: file) == Data("{broken".utf8), "the damaged file is left untouched")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        var store = try ScriptStore(directory: dir, now: now)
+        #expect(store.scripts.isEmpty)
+        let kept = try #require(store.quarantinedFileURL)
+        #expect(kept == ScriptStore.quarantineURL(in: dir, now: now))
+        #expect(try Data(contentsOf: kept) == Data("{broken".utf8), "the damaged bytes are preserved")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        let script = try store.create(title: "After", body: "Recovery")
+        let reloaded = try ScriptStore(directory: dir)
+        #expect(reloaded.scripts.map(\.id) == [script.id])
+        #expect(reloaded.quarantinedFileURL == nil)
+    }
+
+    @Test func failedMoveAsideThrowsWithBothPaths() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data("{broken".utf8).write(to: dir.appendingPathComponent(ScriptStore.fileName))
+        try Data("occupied".utf8).write(to: ScriptStore.quarantineURL(in: dir, now: now))
+        do {
+            _ = try ScriptStore(directory: dir, now: now)
+            Issue.record("expected quarantineFailed")
+        } catch {
+            guard case let .quarantineFailed(path, destination, _) = error else {
+                Issue.record("unexpected error \(error)")
+                return
+            }
+            #expect(path.hasSuffix(ScriptStore.fileName))
+            #expect(destination.hasSuffix("scripts.corrupt-1700000000000.json"))
+        }
     }
 
     @Test func displayTitleFallsBackToFirstLine() {

@@ -18,15 +18,15 @@ struct Script: Codable, Hashable, Identifiable, Sendable {
 
 enum ScriptStoreError: LocalizedError {
     case readFailed(path: String, underlying: String)
-    case decodeFailed(path: String, underlying: String)
     case writeFailed(path: String, underlying: String)
+    case quarantineFailed(path: String, destination: String, underlying: String)
     case notFound(id: UUID)
 
     var errorDescription: String? {
         switch self {
         case let .readFailed(path, underlying): "Scripts could not be read from \(path). (\(underlying))"
-        case let .decodeFailed(path, underlying): "Saved scripts at \(path) are damaged and were not loaded. (\(underlying))"
         case let .writeFailed(path, underlying): "Scripts could not be saved to \(path). (\(underlying))"
+        case let .quarantineFailed(path, destination, underlying): "Saved scripts at \(path) are damaged and could not be moved aside to \(destination). (\(underlying))"
         case let .notFound(id): "Script \(id.uuidString) no longer exists."
         }
     }
@@ -39,6 +39,9 @@ struct ScriptStore {
 
     let fileURL: URL
     private(set) var scripts: [Script] = []
+    /// Set when scripts.json could not be decoded: the damaged file was moved here and the store
+    /// started empty.
+    private(set) var quarantinedFileURL: URL?
 
     /// Newest edit first.
     var sorted: [Script] { scripts.sorted { $0.updatedAt > $1.updatedAt } }
@@ -52,7 +55,7 @@ struct ScriptStore {
         }
     }
 
-    init(directory: URL) throws(ScriptStoreError) {
+    init(directory: URL, now: Date = Date()) throws(ScriptStoreError) {
         fileURL = directory.appendingPathComponent(Self.fileName)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -69,8 +72,23 @@ struct ScriptStore {
         do {
             scripts = try Self.decoder.decode([Script].self, from: data)
         } catch {
-            throw .decodeFailed(path: fileURL.path, underlying: String(describing: error))
+            quarantinedFileURL = try Self.quarantine(fileURL, in: directory, now: now)
         }
+    }
+
+    static func quarantineURL(in directory: URL, now: Date) -> URL {
+        let millis = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        return directory.appendingPathComponent("scripts.corrupt-\(millis).json")
+    }
+
+    private static func quarantine(_ file: URL, in directory: URL, now: Date) throws(ScriptStoreError) -> URL {
+        let destination = quarantineURL(in: directory, now: now)
+        do {
+            try FileManager.default.moveItem(at: file, to: destination)
+        } catch {
+            throw .quarantineFailed(path: file.path, destination: destination.path, underlying: String(describing: error))
+        }
+        return destination
     }
 
     func script(id: UUID) -> Script? {
